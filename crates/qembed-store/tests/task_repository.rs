@@ -10,8 +10,8 @@ use qembed_domain::snapshot::SnapshotBuilder;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::test_support::scope_for_tenant;
 use qembed_store::object_repository::ObjectRepository;
-use qembed_store::task_repository::{TaskRepository, TaskRepositoryError};
 use qembed_store::run_migrations;
+use qembed_store::task_repository::{TaskRepository, TaskRepositoryError};
 use sqlx::PgPool;
 
 struct Fixture {
@@ -71,8 +71,10 @@ async fn setup() -> Fixture {
     .await
     .expect("Caller fixture should be created");
 
-    let first_invocation = insert_invocation(&pool, tenant_id, object_id, caller_id, snapshot.id()).await;
-    let second_invocation = insert_invocation(&pool, tenant_id, object_id, caller_id, snapshot.id()).await;
+    let first_invocation =
+        insert_invocation(&pool, tenant_id, object_id, caller_id, snapshot.id()).await;
+    let second_invocation =
+        insert_invocation(&pool, tenant_id, object_id, caller_id, snapshot.id()).await;
 
     Fixture {
         pool,
@@ -193,7 +195,9 @@ async fn task_repository_persists_parentage_checkpoints_and_cas_transitions() {
                 TaskStatus::Pending,
             )
             .await,
-        Err(TaskRepositoryError::Domain(TaskError::InvalidTransition { .. }))
+        Err(TaskRepositoryError::Domain(
+            TaskError::InvalidTransition { .. }
+        ))
     ));
 
     let first_checkpoint = Checkpoint::new(
@@ -221,12 +225,7 @@ async fn task_repository_persists_parentage_checkpoints_and_cas_transitions() {
     assert!(
         !fixture
             .repository
-            .record_checkpoint(
-                &fixture.scope,
-                fixture.object_id,
-                3,
-                &unattached_checkpoint,
-            )
+            .record_checkpoint(&fixture.scope, fixture.object_id, 3, &unattached_checkpoint,)
             .await
             .expect("unattached Invocation checkpoint should be a conflict")
     );
@@ -267,7 +266,10 @@ async fn task_repository_persists_parentage_checkpoints_and_cas_transitions() {
         .expect("Task should remain present");
     assert_eq!(restored.status(), TaskStatus::Running);
     assert_eq!(restored.version(), 5);
-    assert_eq!(restored.invocation_ids(), &[fixture.first_invocation, fixture.second_invocation]);
+    assert_eq!(
+        restored.invocation_ids(),
+        &[fixture.first_invocation, fixture.second_invocation]
+    );
     assert_eq!(restored.last_checkpoint_sequence(), 2);
     assert_eq!(restored.last_step_index(), Some(1));
 
