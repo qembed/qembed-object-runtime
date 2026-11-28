@@ -62,7 +62,10 @@ BEGIN
                 OR (last_checkpoint_sequence > 0 AND last_step_index >= 0
                     AND last_checkpoint_sequence = last_step_index::BIGINT + 1));
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'object_tasks_tenant_object_id_key') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conrelid = 'object_tasks'::regclass
+                     AND conname IN ('object_tasks_tenant_object_id_key',
+                                     'object_tasks_tenant_id_object_id_id_key')) THEN
         ALTER TABLE object_tasks ADD CONSTRAINT object_tasks_tenant_object_id_key
             UNIQUE (tenant_id, object_id, id);
     END IF;
@@ -234,12 +237,14 @@ CREATE POLICY tenant_isolation ON object_tasks TO qembed_runtime
 
 ALTER TABLE task_invocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE task_invocations FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON task_invocations;
 CREATE POLICY tenant_isolation ON task_invocations TO qembed_runtime
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
 ALTER TABLE task_checkpoints ENABLE ROW LEVEL SECURITY;
 ALTER TABLE task_checkpoints FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON task_checkpoints;
 CREATE POLICY tenant_isolation ON task_checkpoints TO qembed_runtime
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
