@@ -297,7 +297,7 @@ async fn load_task_in_transaction(
         .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint sequence"))?;
     let step = row
         .try_get::<Option<i32>, _>("last_step_index")?
-        .map(|value| u32::try_from(value))
+        .map(u32::try_from)
         .transpose()
         .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint step index"))?;
 
