@@ -398,7 +398,7 @@ impl fmt::Display for TaskRepositoryError {
         match self {
             Self::Context(error) => {
                 write!(formatter, "Task context initialization failed: {error}")
-            },
+            }
             Self::Database(error) => write!(formatter, "Task persistence failed: {error}"),
             Self::Domain(error) => write!(
                 formatter,
@@ -407,13 +407,13 @@ impl fmt::Display for TaskRepositoryError {
             Self::TenantMismatch => formatter.write_str("Task tenant does not match trusted Scope"),
             Self::DuplicateInvocation => {
                 formatter.write_str("Invocation is already attached to this Task")
-            },
+            }
             Self::InvalidPersistedValue(field) => {
                 write!(formatter, "persisted Task has invalid {field}")
-            },
+            }
             Self::InvalidRequestedState(reason) => {
                 write!(formatter, "invalid Task write request: {reason}")
-            },
+            }
         }
     }
 }
