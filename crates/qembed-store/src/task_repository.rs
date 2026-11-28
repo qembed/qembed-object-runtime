@@ -364,12 +364,12 @@ fn to_i64(value: u64, field: &'static str) -> Result<i64, TaskRepositoryError> {
 }
 
 fn map_duplicate_invocation(error: sqlx::Error) -> TaskRepositoryError {
-    if let sqlx::Error::Database(database) = &error
-        && database.code().as_deref() == Some("23505")
-    {
-        return TaskRepositoryError::DuplicateInvocation;
+    match &error {
+        sqlx::Error::Database(database) if database.code().as_deref() == Some("23505") => {
+            TaskRepositoryError::DuplicateInvocation
+        }
+        _ => TaskRepositoryError::Database(error),
     }
-    TaskRepositoryError::Database(error)
 }
 
 #[derive(Debug)]
@@ -402,7 +402,7 @@ impl std::error::Error for TaskRepositoryError {
         match self {
             Self::Context(error) => Some(error),
             Self::Database(error) => Some(error),
-            Self::Domain(error) => Some(error),
+            Self::Domain(_) => None,
             _ => None,
         }
     }
