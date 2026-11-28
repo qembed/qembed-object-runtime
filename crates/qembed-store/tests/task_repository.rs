@@ -1,0 +1,353 @@
+mod common;
+
+use qembed_domain::ids::{
+    CallerId, InvocationId, ObjectId, ObjectVersionId, SnapshotId, TaskId, TenantId, TraceId,
+};
+use qembed_domain::object::Object;
+use qembed_domain::object_version::ObjectVersion;
+use qembed_domain::scope::Scope;
+use qembed_domain::snapshot::SnapshotBuilder;
+use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
+use qembed_domain::test_support::scope_for_tenant;
+use qembed_store::object_repository::ObjectRepository;
+use qembed_store::task_repository::{TaskRepository, TaskRepositoryError};
+use qembed_store::run_migrations;
+use sqlx::PgPool;
+
+struct Fixture {
+    pool: PgPool,
+    repository: TaskRepository,
+    scope: Scope,
+    tenant_id: TenantId,
+    object_id: ObjectId,
+    first_invocation: InvocationId,
+    second_invocation: InvocationId,
+}
+
+async fn setup() -> Fixture {
+    let pool = common::connect().await;
+    run_migrations(&pool).await.expect("migrations should run");
+    let context = common::signed_context(&pool).await;
+    let tenant_id = TenantId::new();
+    let scope = scope_for_tenant(tenant_id);
+    let object_id = ObjectId::new();
+
+    sqlx::query("INSERT INTO tenants(id) VALUES ($1::uuid) ON CONFLICT (id) DO NOTHING")
+        .bind(tenant_id.to_string())
+        .execute(&pool)
+        .await
+        .expect("tenant fixture should exist");
+    let object_repository = ObjectRepository::new(context.clone());
+    object_repository
+        .create_object(&scope, &Object::new(object_id, tenant_id))
+        .await
+        .expect("Object fixture should be created");
+
+    let version = ObjectVersion::new(ObjectVersionId::new(), tenant_id, object_id, 1)
+        .expect("version number should be positive");
+    let snapshot = SnapshotBuilder::new(
+        SnapshotId::new(),
+        tenant_id,
+        object_id,
+        version.id(),
+        1,
+        br#"{"task_repository_fixture":true}"#.to_vec(),
+    )
+    .build()
+    .expect("snapshot fixture should be valid");
+    object_repository
+        .create_draft_version_with_snapshot(&scope, &version, &snapshot)
+        .await
+        .expect("version and snapshot fixture should be created");
+
+    let caller_id = CallerId::new();
+    sqlx::query(
+        "INSERT INTO callers(id,tenant_id,token_hash,caller_kind) VALUES ($1::uuid,$2::uuid,$3,'Authenticated')",
+    )
+    .bind(caller_id.to_string())
+    .bind(tenant_id.to_string())
+    .bind([7_u8; 32].as_slice())
+    .execute(&pool)
+    .await
+    .expect("Caller fixture should be created");
+
+    let first_invocation = insert_invocation(&pool, tenant_id, object_id, caller_id, snapshot.id()).await;
+    let second_invocation = insert_invocation(&pool, tenant_id, object_id, caller_id, snapshot.id()).await;
+
+    Fixture {
+        pool,
+        repository: TaskRepository::new(context),
+        scope,
+        tenant_id,
+        object_id,
+        first_invocation,
+        second_invocation,
+    }
+}
+
+async fn insert_invocation(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    object_id: ObjectId,
+    caller_id: CallerId,
+    snapshot_id: SnapshotId,
+) -> InvocationId {
+    let invocation_id = InvocationId::new();
+    sqlx::query(
+        "INSERT INTO object_invocations(id,tenant_id,object_id,caller_id,snapshot_id,knowledge_revision,pool,status,trace_id) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,0,'authenticated','Received',$6::uuid)",
+    )
+    .bind(invocation_id.to_string())
+    .bind(tenant_id.to_string())
+    .bind(object_id.to_string())
+    .bind(caller_id.to_string())
+    .bind(snapshot_id.to_string())
+    .bind(TraceId::new().to_string())
+    .execute(pool)
+    .await
+    .expect("Invocation fixture should be created");
+    invocation_id
+}
+
+#[tokio::test]
+async fn task_repository_persists_parentage_checkpoints_and_cas_transitions() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    let task = Task::new(task_id, fixture.tenant_id);
+
+    fixture
+        .repository
+        .create_task(&fixture.scope, fixture.object_id, &task)
+        .await
+        .expect("Pending Task should be created");
+
+    let loaded = fixture
+        .repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .expect("Task should load")
+        .expect("Task should exist");
+    assert_eq!(loaded, task);
+
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .expect("first Invocation should attach")
+    );
+    assert!(matches!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                1,
+                fixture.first_invocation,
+            )
+            .await,
+        Err(TaskRepositoryError::DuplicateInvocation)
+    ));
+
+    assert!(
+        !fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.second_invocation,
+            )
+            .await
+            .expect("stale Task CAS should be a conflict")
+    );
+
+    assert!(
+        fixture
+            .repository
+            .transition_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                1,
+                TaskStatus::Running,
+            )
+            .await
+            .expect("Pending -> Running should be valid")
+    );
+    assert!(matches!(
+        fixture
+            .repository
+            .transition_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                2,
+                TaskStatus::Pending,
+            )
+            .await,
+        Err(TaskRepositoryError::Domain(TaskError::InvalidTransition { .. }))
+    ));
+
+    let first_checkpoint = Checkpoint::new(
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"cursor": 0}),
+    );
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint(&fixture.scope, fixture.object_id, 2, &first_checkpoint)
+            .await
+            .expect("first checkpoint should commit")
+    );
+
+    let unattached_checkpoint = Checkpoint::new(
+        task_id,
+        fixture.second_invocation,
+        2,
+        1,
+        serde_json::json!({"cursor": 1}),
+    );
+    assert!(
+        !fixture
+            .repository
+            .record_checkpoint(
+                &fixture.scope,
+                fixture.object_id,
+                3,
+                &unattached_checkpoint,
+            )
+            .await
+            .expect("unattached Invocation checkpoint should be a conflict")
+    );
+
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                3,
+                fixture.second_invocation,
+            )
+            .await
+            .expect("second Invocation should attach")
+    );
+    let second_checkpoint = Checkpoint::new(
+        task_id,
+        fixture.second_invocation,
+        2,
+        1,
+        serde_json::json!({"cursor": 1}),
+    );
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint(&fixture.scope, fixture.object_id, 4, &second_checkpoint)
+            .await
+            .expect("second checkpoint should commit across Invocation boundary")
+    );
+
+    let restored = fixture
+        .repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .expect("Task should reload")
+        .expect("Task should remain present");
+    assert_eq!(restored.status(), TaskStatus::Running);
+    assert_eq!(restored.version(), 5);
+    assert_eq!(restored.invocation_ids(), &[fixture.first_invocation, fixture.second_invocation]);
+    assert_eq!(restored.last_checkpoint_sequence(), 2);
+    assert_eq!(restored.last_step_index(), Some(1));
+
+    let checkpoints = fixture
+        .repository
+        .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .expect("checkpoint history should load");
+    assert_eq!(checkpoints, vec![first_checkpoint, second_checkpoint]);
+
+    assert!(
+        fixture
+            .repository
+            .transition_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                5,
+                TaskStatus::Completed,
+            )
+            .await
+            .expect("Running -> Completed should be valid")
+    );
+    assert!(
+        !fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                6,
+                InvocationId::new(),
+            )
+            .await
+            .expect("terminal Task cannot accept a child")
+    );
+
+    let other_tenant = scope_for_tenant(TenantId::new());
+    assert!(
+        fixture
+            .repository
+            .load_task(&other_tenant, fixture.object_id, task_id)
+            .await
+            .expect("cross-tenant lookup should not error")
+            .is_none()
+    );
+
+    fixture.pool.close().await;
+}
+
+#[tokio::test]
+async fn task_repository_rejects_tenant_mismatch_and_rolls_back_failed_creation() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    let task = Task::new(task_id, fixture.tenant_id);
+    let other_scope = scope_for_tenant(TenantId::new());
+    assert!(matches!(
+        fixture
+            .repository
+            .create_task(&other_scope, fixture.object_id, &task)
+            .await,
+        Err(TaskRepositoryError::TenantMismatch)
+    ));
+
+    let missing_object = ObjectId::new();
+    assert!(
+        fixture
+            .repository
+            .create_task(&fixture.scope, missing_object, &task)
+            .await
+            .is_err()
+    );
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM object_tasks WHERE tenant_id=$1::uuid AND id=$2::uuid",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("rollback should be queryable");
+    assert_eq!(persisted, 0);
+    fixture.pool.close().await;
+}
