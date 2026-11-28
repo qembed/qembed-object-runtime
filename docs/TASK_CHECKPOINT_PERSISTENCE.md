@@ -9,7 +9,7 @@
 - object_tasks is the Task parent row. It stores lifecycle status, optimistic version, and the latest checkpoint projection/cursor.
 - task_invocations records the append-only parent-child relationship. A Task may have multiple Invocation attempts. Composite tenant/Object foreign keys prevent cross-tenant and cross-Object attachment.
 - task_checkpoints stores immutable checkpoint history, uniquely ordered by Task sequence and step index. Its composite foreign key requires an existing Task-Invocation attachment.
-- The Task lifecycle and checkpoint cursor are guarded in PostgreSQL. Checkpoint history and Invocation attachments cannot be updated or deleted by the runtime role.
+- The Task lifecycle and checkpoint cursor are guarded in PostgreSQL. A deferred commit-time constraint requires every cursor advance to have its matching immutable history row. Checkpoint history and Invocation attachments cannot be updated or deleted by the runtime role.
 
 ## Repository operations
 
