@@ -228,6 +228,37 @@ CREATE TRIGGER trg_task_checkpoints_guard
     BEFORE INSERT OR UPDATE OR DELETE ON task_checkpoints
     FOR EACH ROW EXECUTE FUNCTION task_checkpoint_guard();
 
+CREATE OR REPLACE FUNCTION task_checkpoint_projection_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $task_checkpoint_projection_guard$
+BEGIN
+    IF NEW.last_checkpoint_sequence IS DISTINCT FROM OLD.last_checkpoint_sequence
+       AND NOT EXISTS (
+           SELECT 1 FROM task_checkpoints cp
+            WHERE cp.tenant_id=NEW.tenant_id AND cp.object_id=NEW.object_id
+              AND cp.task_id=NEW.id AND cp.sequence=NEW.last_checkpoint_sequence
+              AND cp.step_index=NEW.last_step_index AND cp.state=NEW.checkpoint
+       ) THEN
+        RAISE EXCEPTION 'Task checkpoint cursor has no matching immutable history row'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NULL;
+END
+$task_checkpoint_projection_guard$;
+
+DROP TRIGGER IF EXISTS trg_task_checkpoint_projection_guard ON object_tasks;
+CREATE CONSTRAINT TRIGGER trg_task_checkpoint_projection_guard
+    AFTER UPDATE ON object_tasks
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION task_checkpoint_projection_guard();
+
+ALTER TABLE object_goals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE object_goals FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON object_goals;
+CREATE POLICY tenant_isolation ON object_goals TO qembed_runtime
+    USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+GRANT SELECT, INSERT, UPDATE ON object_goals TO qembed_runtime;
+
 ALTER TABLE object_tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE object_tasks FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON object_tasks;
