@@ -170,3 +170,13 @@ only retired documents that no active pin can observe. Existing foreign-key
 cascades remove their chunks and embeddings. The append-only revision log is
 retained. GC is tenant-scoped, bounded to batches of 1–500 documents, and
 requires the trusted transaction tenant context.
+
+
+The RUST-094 migration adds the Task persistence slice to the Rust SQLx chain.
+`object_tasks` stores the Task lifecycle, optimistic version and current
+checkpoint cursor. `task_invocations` is an append-only tenant/object-scoped
+parent-child relation, and `task_checkpoints` stores immutable progress history.
+Composite foreign keys prevent attaching an Invocation from another tenant or
+Object. Both child tables use ENABLE + FORCE RLS; runtime may read/insert
+attachments and checkpoints but cannot rewrite their history. The matching
+canonical clean-install schema and smoke assertions live in `qembed/qembed-sql`.
