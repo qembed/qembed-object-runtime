@@ -4,8 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
-use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::scope::Scope;
+use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 
@@ -187,8 +187,11 @@ impl TaskRepository {
         let mut transaction = self.context.begin_principal(scope).await?;
         let task_id = checkpoint.task_id();
         let sequence = to_i64(checkpoint.sequence(), "checkpoint sequence")?;
-        let step_index = i32::try_from(checkpoint.step_index())
-            .map_err(|_| TaskRepositoryError::InvalidRequestedState("checkpoint step index exceeds PostgreSQL INTEGER"))?;
+        let step_index = i32::try_from(checkpoint.step_index()).map_err(|_| {
+            TaskRepositoryError::InvalidRequestedState(
+                "checkpoint step index exceeds PostgreSQL INTEGER",
+            )
+        })?;
         let state = checkpoint.state().clone();
 
         let updated = sqlx::query(
@@ -393,13 +396,24 @@ pub enum TaskRepositoryError {
 impl fmt::Display for TaskRepositoryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Context(error) => write!(formatter, "Task context initialization failed: {error}"),
+            Self::Context(error) => {
+                write!(formatter, "Task context initialization failed: {error}")
+            },
             Self::Database(error) => write!(formatter, "Task persistence failed: {error}"),
-            Self::Domain(error) => write!(formatter, "persisted Task violates domain invariants: {error:?}"),
+            Self::Domain(error) => write!(
+                formatter,
+                "persisted Task violates domain invariants: {error:?}"
+            ),
             Self::TenantMismatch => formatter.write_str("Task tenant does not match trusted Scope"),
-            Self::DuplicateInvocation => formatter.write_str("Invocation is already attached to this Task"),
-            Self::InvalidPersistedValue(field) => write!(formatter, "persisted Task has invalid {field}"),
-            Self::InvalidRequestedState(reason) => write!(formatter, "invalid Task write request: {reason}"),
+            Self::DuplicateInvocation => {
+                formatter.write_str("Invocation is already attached to this Task")
+            },
+            Self::InvalidPersistedValue(field) => {
+                write!(formatter, "persisted Task has invalid {field}")
+            },
+            Self::InvalidRequestedState(reason) => {
+                write!(formatter, "invalid Task write request: {reason}")
+            },
         }
     }
 }
