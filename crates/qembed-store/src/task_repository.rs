@@ -85,30 +85,36 @@ impl TaskRepository {
         next_status: TaskStatus,
     ) -> Result<bool, TaskRepositoryError> {
         let mut transaction = self.context.begin_principal(scope).await?;
-        let Some(current) = load_task_in_transaction(
-            transaction.connection(),
-            scope.tenant_id(),
-            object_id,
-            task_id,
+        let current = sqlx::query(
+            "SELECT status, version FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid FOR UPDATE",
         )
-        .await?
-        else {
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .fetch_optional(transaction.connection())
+        .await?;
+        let Some(current) = current else {
             transaction.rollback().await?;
             return Ok(false);
         };
-
-        if current.version() != expected_version {
+        let current_status = parse_task_status(&current.try_get::<String, _>("status")?)?;
+        let current_version = u64::try_from(current.try_get::<i64, _>("version")?)
+            .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task version"))?;
+        if current_version != expected_version {
             transaction.rollback().await?;
             return Ok(false);
         }
-        let mut next = current;
-        next.transition_to(next_status)?;
+        if !current_status.can_transition_to(next_status) {
+            return Err(TaskRepositoryError::Domain(TaskError::InvalidTransition {
+                from: current_status,
+                to: next_status,
+            }));
+        }
 
         let result = sqlx::query(
-            "UPDATE object_tasks SET status=$1, version=$2 WHERE tenant_id=$3::uuid AND object_id=$4::uuid AND id=$5::uuid AND version=$6",
+            "UPDATE object_tasks SET status=$1, version=version+1 WHERE tenant_id=$2::uuid AND object_id=$3::uuid AND id=$4::uuid AND version=$5",
         )
-        .bind(task_status_name(next.status()))
-        .bind(to_i64(next.version(), "Task version")?)
+        .bind(task_status_name(next_status))
         .bind(scope.tenant_id().to_string())
         .bind(object_id.to_string())
         .bind(task_id.to_string())
@@ -269,7 +275,7 @@ async fn load_task_in_transaction(
     task_id: TaskId,
 ) -> Result<Option<Task>, TaskRepositoryError> {
     let row = sqlx::query(
-        "SELECT status, version, last_checkpoint_sequence, last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid",
+        "SELECT status, version, last_checkpoint_sequence, last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid FOR SHARE",
     )
     .bind(tenant_id.to_string())
     .bind(object_id.to_string())
