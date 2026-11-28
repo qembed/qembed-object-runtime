@@ -105,6 +105,7 @@ impl TaskRepository {
             return Ok(false);
         }
         if !current_status.can_transition_to(next_status) {
+            transaction.rollback().await?;
             return Err(TaskRepositoryError::Domain(TaskError::InvalidTransition {
                 from: current_status,
                 to: next_status,
