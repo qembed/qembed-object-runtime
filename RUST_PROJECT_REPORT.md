@@ -65,7 +65,7 @@ This report consolidates the milestone record; detailed contracts and accepted d
   - Tool Enablement Gate;
   - Rust 1.100.0 / PostgreSQL 19 / pgvector 0.8.7 format, check, lint and test job.
 - The Rust job passed formatting, workspace check, Clippy, dependency report, architecture boundaries, compile-fail contracts, SQLx metadata/offline checks, PostgreSQL workspace tests and evidence uploads.
-- The M4 acceptance test evidence recorded by RUST-099: 468 passed, 0 failed, 8 skipped on the reviewed PR CI run. The latest main run is green; do not transfer the historical test count to a different run unless its artifact is inspected.
+- The RUST-099 PR acceptance run [#46297413338](https://github.com/qembed/qembed-object-runtime/actions/runs/46297413338) recorded 468 passed, 0 failed, 8 skipped. The latest main run is green; do not transfer that historical test count to a different run unless its artifact is inspected.
 
 ### Test policy
 
