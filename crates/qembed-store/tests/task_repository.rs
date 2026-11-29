@@ -8,7 +8,7 @@ use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
-use qembed_domain::task_lease::TaskLeaseStore;
+use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseStore};
 use qembed_domain::test_support::scope_for_tenant;
 use qembed_store::object_repository::ObjectRepository;
 use qembed_store::run_migrations;
@@ -413,12 +413,14 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
             .repository
             .record_checkpoint_owned(
                 &fixture.scope,
-                fixture.object_id,
-                task_id,
-                "worker-a",
-                first.fencing_token(),
-                first.task().version(),
-                &first_checkpoint
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "worker-a",
+                    first.fencing_token(),
+                    first.task().version(),
+                    &first_checkpoint,
+                ),
             )
             .await
             .unwrap()
@@ -483,12 +485,14 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
             .repository
             .record_checkpoint_owned(
                 &fixture.scope,
-                fixture.object_id,
-                task_id,
-                "worker-a",
-                first.fencing_token(),
-                reclaimed.task().version(),
-                &next_checkpoint
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "worker-a",
+                    first.fencing_token(),
+                    reclaimed.task().version(),
+                    &next_checkpoint,
+                ),
             )
             .await
             .unwrap(),
@@ -500,12 +504,14 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
             .repository
             .record_checkpoint_owned(
                 &fixture.scope,
-                fixture.object_id,
-                task_id,
-                "worker-b",
-                reclaimed.fencing_token(),
-                reclaimed.task().version(),
-                &next_checkpoint
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "worker-b",
+                    reclaimed.fencing_token(),
+                    reclaimed.task().version(),
+                    &next_checkpoint,
+                ),
             )
             .await
             .unwrap()
