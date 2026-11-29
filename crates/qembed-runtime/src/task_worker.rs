@@ -1,13 +1,15 @@
 //! Task scheduler/worker boundary built on the durable Task lease.
 
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, future::Future};
 
 use qembed_domain::{
-    ids::{ObjectId, TaskId},
+    ids::{InvocationId, ObjectId, TaskId},
     scope::Scope,
     task::{Checkpoint, TaskError},
     task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
+    task_step::{TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest, TaskStepStore},
 };
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskWorkerConfig {
@@ -102,6 +104,49 @@ impl ScheduledTask {
     }
 }
 
+/// Result of one idempotent Task step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskStepOutcome {
+    Executed { checkpoint: Checkpoint, result: Value },
+    AlreadyCompleted { checkpoint: Checkpoint, result: Value },
+}
+
+/// Errors from step orchestration, preserving handler and persistence failures.
+#[derive(Debug)]
+pub enum TaskStepWorkerError<StoreError, HandlerError> {
+    Store(StoreError),
+    Handler(HandlerError),
+    LeaseLost,
+    Domain(TaskError),
+    CursorExhausted,
+}
+
+impl<S: fmt::Display, H: fmt::Display> fmt::Display for TaskStepWorkerError<S, H> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "Task step persistence failed: {error}"),
+            Self::Handler(error) => write!(f, "Task step handler failed: {error}"),
+            Self::LeaseLost => f.write_str("Task lease was lost before step completion"),
+            Self::Domain(error) => write!(f, "Task step violates domain contract: {error:?}"),
+            Self::CursorExhausted => f.write_str("Task step cursor is exhausted"),
+        }
+    }
+}
+
+impl<S, H> Error for TaskStepWorkerError<S, H>
+where
+    S: Error + 'static,
+    H: Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Store(error) => Some(error),
+            Self::Handler(error) => Some(error),
+            Self::Domain(_) | Self::LeaseLost | Self::CursorExhausted => None,
+        }
+    }
+}
+
 /// Claims and renews durable Task work. Execution of each child Invocation
 /// remains delegated to the existing InvocationWorker and its independent lease.
 pub struct TaskWorker<S> {
@@ -145,6 +190,100 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             .await
             .map(|claim| claim.map(|claim| ScheduledTask { claim }))
             .map_err(TaskWorkerError::Store)
+    }
+
+    /// Runs the next Task step with a stable Task/step idempotency key.
+    ///
+    /// The handler is called outside database transactions. If the process
+    /// crashes after the handler's side effect but before checkpoint commit,
+    /// the next worker receives the same key and input hash. The handler MUST
+    /// honor that key at its side-effect boundary; otherwise the operation is
+    /// not safe to replay. Once the checkpoint commits, future resumes advance
+    /// past this step and never invoke its handler again.
+    pub async fn execute_step<Handler, HandlerFuture, HandlerError>(
+        &self,
+        scope: &Scope,
+        scheduled: &mut ScheduledTask,
+        invocation_id: InvocationId,
+        input_hash: [u8; 32],
+        handler: Handler,
+    ) -> Result<TaskStepOutcome, TaskStepWorkerError<S::Error, HandlerError>>
+    where
+        S: TaskStepStore,
+        Handler: FnOnce(&str) -> HandlerFuture,
+        HandlerFuture: Future<Output = Result<Value, HandlerError>>,
+        HandlerError: Error + Send + Sync + 'static,
+    {
+        let step_index = scheduled
+            .next_step_index()
+            .ok_or(TaskStepWorkerError::CursorExhausted)?;
+        let identity = TaskStepIdentity::new(scheduled.task().id(), step_index);
+        let lease = TaskStepLease::new(
+            scheduled.object_id(),
+            scheduled.task().id(),
+            invocation_id,
+            self.config.worker_id.clone(),
+            scheduled.fencing_token(),
+            scheduled.task().version(),
+        );
+        let start = self
+            .store
+            .begin_step(
+                scope,
+                TaskStepStartRequest {
+                    lease: lease.clone(),
+                    identity: identity.clone(),
+                    input_hash,
+                },
+            )
+            .await
+            .map_err(TaskStepWorkerError::Store)?;
+
+        match start {
+            TaskStepStart::AlreadyCompleted { checkpoint, result } => {
+                Ok(TaskStepOutcome::AlreadyCompleted { checkpoint, result })
+            }
+            TaskStepStart::Execute { idempotency_key } => {
+                let result = handler(&idempotency_key)
+                    .await
+                    .map_err(TaskStepWorkerError::Handler)?;
+                let checkpoint = Checkpoint::new(
+                    scheduled.task().id(),
+                    invocation_id,
+                    u64::from(step_index) + 1,
+                    step_index,
+                    result.clone(),
+                );
+                let mut next_task = scheduled.task().clone();
+                next_task
+                    .record_checkpoint(&checkpoint)
+                    .map_err(TaskStepWorkerError::Domain)?;
+                let committed = self
+                    .store
+                    .complete_step(
+                        scope,
+                        TaskStepCompletion {
+                            lease,
+                            identity,
+                            input_hash,
+                            checkpoint: checkpoint.clone(),
+                            result: result.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(TaskStepWorkerError::Store)?;
+                if !committed {
+                    return Err(TaskStepWorkerError::LeaseLost);
+                }
+                scheduled.claim = TaskLeaseClaim::new(
+                    scheduled.object_id(),
+                    next_task,
+                    Some(checkpoint.clone()),
+                    scheduled.fencing_token(),
+                );
+                Ok(TaskStepOutcome::Executed { checkpoint, result })
+            }
+        }
     }
 
     pub async fn heartbeat(
