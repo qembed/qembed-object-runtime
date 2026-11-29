@@ -8,7 +8,6 @@ use qembed_domain::object::Object;
 use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
-use qembed_domain::invocation::FencingToken;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseStore};
 use qembed_domain::task_step::{
