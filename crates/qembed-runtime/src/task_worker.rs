@@ -258,7 +258,7 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
                     .map_err(TaskStepWorkerError::Handler)?;
                 let checkpoint = Checkpoint::new(
                     scheduled.task().id(),
-                    invocation_id,
+                    invocation_lease.invocation_id(),
                     u64::from(step_index) + 1,
                     step_index,
                     result.clone(),
