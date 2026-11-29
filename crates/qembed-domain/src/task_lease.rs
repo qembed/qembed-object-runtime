@@ -12,6 +12,7 @@ use crate::{
 /// A Task claimed by one worker, including the latest durable resume point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskLeaseClaim {
+    object_id: ObjectId,
     task: Task,
     checkpoint: Option<Checkpoint>,
     fencing_token: u64,
@@ -20,15 +21,22 @@ pub struct TaskLeaseClaim {
 impl TaskLeaseClaim {
     #[must_use]
     pub const fn new(
+        object_id: ObjectId,
         task: Task,
         checkpoint: Option<Checkpoint>,
         fencing_token: u64,
     ) -> Self {
         Self {
+            object_id,
             task,
             checkpoint,
             fencing_token,
         }
+    }
+
+    #[must_use]
+    pub const fn object_id(&self) -> ObjectId {
+        self.object_id
     }
 
     #[must_use]
@@ -69,6 +77,13 @@ pub trait TaskLeaseStore: Send + Sync {
         scope: &Scope,
         object_id: ObjectId,
         task_id: TaskId,
+        owner: &str,
+        lease_seconds: u32,
+    ) -> impl Future<Output = Result<Option<TaskLeaseClaim>, Self::Error>> + Send;
+
+    fn claim_next_task(
+        &self,
+        scope: &Scope,
         owner: &str,
         lease_seconds: u32,
     ) -> impl Future<Output = Result<Option<TaskLeaseClaim>, Self::Error>> + Send;
