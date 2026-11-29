@@ -92,7 +92,7 @@ impl ScheduledTask {
     }
 
     #[must_use]
-    pub const fn next_step_index(&self) -> u32 {
+    pub const fn next_step_index(&self) -> Option<u32> {
         self.claim.next_step_index()
     }
 
@@ -177,6 +177,9 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         scheduled: &mut ScheduledTask,
         checkpoint: &Checkpoint,
     ) -> Result<bool, TaskWorkerError<S::Error>> {
+        let mut task = scheduled.task().clone();
+        task.record_checkpoint(checkpoint)
+            .map_err(TaskWorkerError::Domain)?;
         let recorded = self
             .store
             .record_checkpoint_owned(
@@ -191,9 +194,6 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             .await
             .map_err(TaskWorkerError::Store)?;
         if recorded {
-            let mut task = scheduled.task().clone();
-            task.record_checkpoint(checkpoint)
-                .map_err(TaskWorkerError::Domain)?;
             scheduled.claim = TaskLeaseClaim::new(
                 scheduled.object_id(),
                 task,
