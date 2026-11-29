@@ -15,6 +15,7 @@ use crate::{
     invocation::FencingToken,
     scope::Scope,
     task::Checkpoint,
+    task_lease::TaskLeaseClaim,
 };
 
 /// Stable identity for one Task-wide step, independent of Invocation attempts.
@@ -67,24 +68,20 @@ pub struct TaskStepLease {
 impl TaskStepLease {
     #[must_use]
     pub fn new(
-        object_id: ObjectId,
-        task_id: TaskId,
+        task_claim: &TaskLeaseClaim,
         invocation_id: InvocationId,
         invocation_owner: impl Into<String>,
         invocation_fencing_token: FencingToken,
-        owner: impl Into<String>,
-        fencing_token: u64,
-        expected_version: u64,
     ) -> Self {
         Self {
-            object_id,
-            task_id,
+            object_id: task_claim.object_id(),
+            task_id: task_claim.task().id(),
             invocation_id,
             invocation_owner: invocation_owner.into(),
             invocation_fencing_token,
-            owner: owner.into(),
-            fencing_token,
-            expected_version,
+            owner: task_claim.owner().to_owned(),
+            fencing_token: task_claim.fencing_token(),
+            expected_version: task_claim.task().version(),
         }
     }
 }
