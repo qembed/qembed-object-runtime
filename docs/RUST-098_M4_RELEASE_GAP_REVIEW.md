@@ -11,7 +11,7 @@ One runtime/transaction evidence gap is now closed, while the canonical compatib
 2. **G-02 — step completion rollback: closed by RUST-099.** A scoped test-only PostgreSQL trigger fails checkpoint insertion after the cursor update; fresh repository transactions verify cursor/version, checkpoint history, and Started ledger state all roll back.
 3. **G-03 — the canonical PostgreSQL compatibility matrix is still outstanding.** The canonical acceptance plan specifies PostgreSQL 15 and 16, while the current Rust CI matrix contains only PostgreSQL 19. T-26 and RUST-099 evidence are on PostgreSQL 19, not the full canonical matrix. Unless the project explicitly revises that matrix, cross-version acceptance evidence remains outstanding.
 These were **test/evidence gaps**, not evidence of a demonstrated production defect. RUST-099 closes G-01 and G-02 without changing the Task/Checkpoint contract. G-03 requires either adding the missing versions to CI or explicitly updating the authoritative compatibility requirement.
-No additional feature implementation is recommended by this review. The follow-up work should first strengthen evidence for the existing contract.
+No additional feature implementation is recommended by this review. RUST-099 has closed the runtime-orchestration and transaction-rollback evidence gaps; the remaining follow-up is the explicit G-03 PostgreSQL compatibility-matrix decision/evidence.
 ## 2. Source baseline and method
 Reviewed:
 - `ROADMAP_RUST_v1.md`, RUST-093…RUST-097 and current Rust toolchain/CI policy.
