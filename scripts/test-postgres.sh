@@ -14,8 +14,8 @@ export VALKEY_URL="${VALKEY_URL:-redis://127.0.0.1:56379/}"
 evidence_dir="${TEST_EVIDENCE_DIR:-target/test-evidence}"
 # Pin the canonical SQL revision that includes deterministic reservation expiry.
 # Update only when the Rust/SQL cross-repository contract advances.
-canonical_sql_commit="573a54a56797e713131e74c4830b3bcb6181abaf"
-sql_repo_dir="${TMPDIR:-/tmp}/qembed-sql-rust-062-${canonical_sql_commit}"
+canonical_sql_commit="83f8e7b754d80df13bf2d09571618c73db473bbf"
+sql_repo_dir="${TMPDIR:-/tmp}/qembed-sql-rust-096-${canonical_sql_commit}"
 
 mkdir -p "$evidence_dir"
 
@@ -24,7 +24,7 @@ psql_in_test_db() {
 }
 
 install_legacy_rt050_test_fixture() {
-  local sql_commit="c78348b29a3d78e1a7ac77be6986b447387d6bc7"
+  local sql_commit="83f8e7b754d80df13bf2d09571618c73db473bbf"
   local sql_repo_dir="${TMPDIR:-/tmp}/qembed-sql-rt050-${sql_commit}"
 
   if [[ ! -d "$sql_repo_dir/.git" ]]; then

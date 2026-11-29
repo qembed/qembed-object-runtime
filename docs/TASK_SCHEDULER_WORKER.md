@@ -28,7 +28,7 @@ Task and Invocation leases are independent:
 - The existing InvocationWorker remains responsible for provider calls and Invocation state.
 - A Task claim does not itself create a new Invocation or make an external side effect exactly-once.
 
-RUST-096 remains responsible for idempotent resume orchestration and crash recovery across step boundaries. RUST-095 establishes durable scheduling ownership and the authoritative resume cursor.
+RUST-096 adds the durable step execution ledger and `TaskWorker::execute_step`. A Started marker is persisted before handler I/O; retries use the same Task/step idempotency key and immutable input hash. The Task cursor, immutable Checkpoint and Completed marker commit atomically. See [Task step idempotency and crash recovery](TASK_STEP_IDEMPOTENCY.md). This does not promise exactly-once external side effects: handlers must honor the key, and non-idempotent ambiguous outcomes require reconciliation.
 
 ## Verification
 
