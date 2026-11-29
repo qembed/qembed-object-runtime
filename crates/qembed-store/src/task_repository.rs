@@ -5,11 +5,11 @@ use std::str::FromStr;
 
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
 use qembed_domain::scope::Scope;
+use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
+use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use qembed_domain::task_step::{
     TaskStepCompletion, TaskStepStart, TaskStepStartRequest, TaskStepStore,
 };
-use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
-use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 
@@ -656,14 +656,14 @@ impl TaskStepStore for TaskRepository {
             return Err(TaskRepositoryError::StepIdentityMismatch);
         }
         if lease.owner.trim().is_empty() || lease.owner.len() > 128 {
-            return Err(TaskRepositoryError::InvalidRequestedState("invalid Task step lease owner"));
+            return Err(TaskRepositoryError::InvalidRequestedState(
+                "invalid Task step lease owner",
+            ));
         }
 
         let sequence = to_i64(completion.checkpoint.sequence(), "checkpoint sequence")?;
         let step_index = i32::try_from(identity.step_index()).map_err(|_| {
-            TaskRepositoryError::InvalidRequestedState(
-                "Task step index exceeds PostgreSQL INTEGER",
-            )
+            TaskRepositoryError::InvalidRequestedState("Task step index exceeds PostgreSQL INTEGER")
         })?;
         let state = completion.checkpoint.state().clone();
         let mut transaction = self.context.begin_principal(scope).await?;
