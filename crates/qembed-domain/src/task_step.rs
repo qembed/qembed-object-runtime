@@ -52,6 +52,44 @@ impl TaskStepIdentity {
     }
 }
 
+/// Invocation lease authority accompanying the parent Task claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvocationLeaseProof {
+    invocation_id: InvocationId,
+    owner: String,
+    fencing_token: FencingToken,
+}
+
+impl InvocationLeaseProof {
+    #[must_use]
+    pub fn new(
+        invocation_id: InvocationId,
+        owner: impl Into<String>,
+        fencing_token: FencingToken,
+    ) -> Self {
+        Self {
+            invocation_id,
+            owner: owner.into(),
+            fencing_token,
+        }
+    }
+
+    #[must_use]
+    pub const fn invocation_id(&self) -> InvocationId {
+        self.invocation_id
+    }
+
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    #[must_use]
+    pub const fn fencing_token(&self) -> FencingToken {
+        self.fencing_token
+    }
+}
+
 /// Exact Task lease authority required for a step ledger mutation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskStepLease {
