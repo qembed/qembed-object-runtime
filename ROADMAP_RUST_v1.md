@@ -662,9 +662,12 @@ SQLX_OFFLINE=true cargo check --workspace
   - DoD: scheduler/worker получает Task только при эксклюзивном lease и продолжает с последнего валидного checkpoint; actual step-level crash recovery и повторный запуск подтверждённых шагов остаются RUST-096.
   - Evidence: Rust PR [#170](https://github.com/qembed/qembed-object-runtime/pull/170), CI run [#46267169093](https://github.com/qembed/qembed-object-runtime/actions/runs/46267169093) — success (458/458 nextest cases passed; Tool Enablement Gate green).
 
-- [ ] **RUST-096 (M)** Реализовать idempotent resume и crash recovery.
-  - Тесты: failure injection между шагами; repeated resume; no duplicate completed step.
-  - DoD: подтверждённые шаги не исполняются повторно.
+- [x] **RUST-096 (M)** Реализовать idempotent resume и crash recovery.
+  - Реализация: tenant-scoped durable Task-step ledger с детерминированным Task/step idempotency key и immutable input hash; Started фиксируется до handler I/O, а Task cursor, immutable Checkpoint и Started → Completed переход сохраняются атомарно. Запись проверяет одновременно live Task lease/fencing и независимый Invocation lease/fencing.
+  - Тесты: PostgreSQL failure injection после Started, повтор под новым Invocation с тем же ключом/hash, отказ при изменившемся input hash, отказ при истёкшем Invocation lease, replay suppression для Completed и переход к следующему шагу.
+  - Ограничение: arbitrary external side effects не становятся exactly-once; handler/upstream обязан соблюдать idempotency key, иначе неоднозначный Started outcome требует reconciliation.
+  - Документация: [Task step idempotency and crash recovery](docs/TASK_STEP_IDEMPOTENCY.md).
+  - Evidence: Rust PR [#172](https://github.com/qembed/qembed-object-runtime/pull/172), CI run [#46288882919](https://github.com/qembed/qembed-object-runtime/actions/runs/46288882919) — all four jobs success; merged as `4dc77210adad84d80c4941c6f9441973152e41fc`.
 
 - [ ] **RUST-097 (S)** Добавить M4 acceptance suite.
   - Тесты: task/checkpoint durability, concurrency и restore cases; соответствующий acceptance test T-26.
