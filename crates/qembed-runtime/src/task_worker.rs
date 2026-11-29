@@ -77,6 +77,11 @@ pub struct ScheduledTask {
 
 impl ScheduledTask {
     #[must_use]
+    pub const fn object_id(&self) -> ObjectId {
+        self.claim.object_id()
+    }
+
+    #[must_use]
     pub const fn task(&self) -> &qembed_domain::task::Task {
         self.claim.task()
     }
@@ -121,6 +126,23 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
                 scope,
                 object_id,
                 task_id,
+                &self.config.worker_id,
+                self.config.lease_seconds,
+            )
+            .await
+            .map(|claim| claim.map(|claim| ScheduledTask { claim }))
+            .map_err(TaskWorkerError::Store)
+    }
+
+    /// Claims the next eligible Task for this tenant. PostgreSQL orders eligible
+    /// Tasks and uses SKIP LOCKED so concurrent schedulers take different rows.
+    pub async fn claim_next(
+        &self,
+        scope: &Scope,
+    ) -> Result<Option<ScheduledTask>, TaskWorkerError<S::Error>> {
+        self.store
+            .claim_next_task(
+                scope,
                 &self.config.worker_id,
                 self.config.lease_seconds,
             )
@@ -179,6 +201,7 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             task.record_checkpoint(checkpoint)
                 .map_err(TaskWorkerError::Domain)?;
             scheduled.claim = TaskLeaseClaim::new(
+                object_id,
                 task,
                 Some(checkpoint.clone()),
                 scheduled.fencing_token(),
