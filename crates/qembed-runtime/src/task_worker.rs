@@ -7,7 +7,10 @@ use qembed_domain::{
     scope::Scope,
     task::{Checkpoint, TaskError},
     task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
-    task_step::{TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest, TaskStepStore},
+    task_step::{
+        TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest,
+        TaskStepStore,
+    },
 };
 use serde_json::Value;
 
@@ -107,8 +110,14 @@ impl ScheduledTask {
 /// Result of one idempotent Task step.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskStepOutcome {
-    Executed { checkpoint: Checkpoint, result: Value },
-    AlreadyCompleted { checkpoint: Checkpoint, result: Value },
+    Executed {
+        checkpoint: Checkpoint,
+        result: Value,
+    },
+    AlreadyCompleted {
+        checkpoint: Checkpoint,
+        result: Value,
+    },
 }
 
 /// Errors from step orchestration, preserving handler and persistence failures.
