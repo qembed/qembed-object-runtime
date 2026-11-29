@@ -8,8 +8,7 @@ use qembed_domain::object::Object;
 use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
-use qembed_domain::task::{Checkpoint, Task};
-use qembed_domain::task_lease::TaskLeaseStore;
+use qembed_domain::task::Task;
 use qembed_domain::task_step::InvocationLeaseProof;
 use qembed_domain::test_support::scope_for_tenant;
 use qembed_runtime::task_worker::{
@@ -257,7 +256,7 @@ async fn task_worker_retries_started_handler_with_same_key_across_invocations() 
             input_hash,
             |key| {
                 retry_key = Some(key.to_owned());
-                async { Ok(serde_json::json!({"completed": true})) }
+                async { Ok::<serde_json::Value, std::io::Error>(serde_json::json!({"completed": true})) }
             },
         )
         .await
@@ -326,7 +325,7 @@ async fn task_worker_resume_does_not_reinvoke_a_completed_step() {
             [0x41_u8; 32],
             |key| {
                 handled_keys.push(key.to_owned());
-                async { Ok(serde_json::json!({"step": 0})) }
+                async { Ok::<serde_json::Value, std::io::Error>(serde_json::json!({"step": 0})) }
             },
         )
         .await
@@ -342,7 +341,7 @@ async fn task_worker_resume_does_not_reinvoke_a_completed_step() {
             [0x42_u8; 32],
             |key| {
                 handled_keys.push(key.to_owned());
-                async { Ok(serde_json::json!({"step": 1})) }
+                async { Ok::<serde_json::Value, std::io::Error>(serde_json::json!({"step": 1})) }
             },
         )
         .await
@@ -417,7 +416,7 @@ async fn assert_task_worker_lease_loss(expire_task_lease: bool, expire_invocatio
                         .await
                         .unwrap();
                 }
-                Ok(serde_json::json!({"handler_ran": true}))
+                Ok::<serde_json::Value, std::io::Error>(serde_json::json!({"handler_ran": true}))
             },
         )
         .await;
