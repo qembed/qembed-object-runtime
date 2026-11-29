@@ -1269,14 +1269,14 @@ async fn task_worker_execute_step_retries_started_handler_with_same_key_across_i
 }
 
 #[tokio::test]
-async fn task_worker_execute_step_skips_handler_for_already_completed_ledger_entry() {
+async fn task_worker_resume_does_not_reinvoke_a_completed_step() {
     let fixture = setup().await;
     let task_id = TaskId::new();
     create_worker_task(&fixture, task_id).await;
 
     let worker = TaskWorker::new(
         fixture.repository.clone(),
-        TaskWorkerConfig::new("already-completed-worker", 30).unwrap(),
+        TaskWorkerConfig::new("resume-worker", 30).unwrap(),
     );
     let mut scheduled = worker
         .claim(&fixture.scope, fixture.object_id, task_id)
@@ -1288,7 +1288,7 @@ async fn task_worker_execute_step_skips_handler_for_already_completed_ledger_ent
         .claim_invocation(
             &fixture.scope,
             fixture.first_invocation,
-            "already-completed-invocation",
+            "resume-invocation",
             30,
         )
         .await
@@ -1296,74 +1296,53 @@ async fn task_worker_execute_step_skips_handler_for_already_completed_ledger_ent
         .unwrap();
     let proof = InvocationLeaseProof::new(
         fixture.first_invocation,
-        "already-completed-invocation",
+        "resume-invocation",
         invocation_claim.fencing_token(),
     );
-    let input_hash = [0x41_u8; 32];
-    let interrupted = worker
+
+    let mut handled_keys = Vec::new();
+    let first = worker
         .execute_step(
             &fixture.scope,
             &mut scheduled,
             proof.clone(),
-            input_hash,
-            |_key| async { Err(std::io::Error::other("seed Started ledger row")) },
-        )
-        .await;
-    assert!(matches!(interrupted, Err(TaskStepWorkerError::Handler(_))));
-
-    // Seed the durable Completed result independently of the Task cursor. This
-    // isolates the worker's AlreadyCompleted branch; the normal successful
-    // completion path advances both atomically and therefore resumes at step 1.
-    let checkpoint = Checkpoint::new(
-        task_id,
-        fixture.first_invocation,
-        1,
-        0,
-        serde_json::json!({"seeded_completed": true}),
-    );
-    sqlx::query(
-        "INSERT INTO task_checkpoints (tenant_id,object_id,task_id,invocation_id,sequence,step_index,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,1,0,$5)",
-    )
-    .bind(fixture.tenant_id.to_string())
-    .bind(fixture.object_id.to_string())
-    .bind(task_id.to_string())
-    .bind(fixture.first_invocation.to_string())
-    .bind(checkpoint.state().clone())
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE task_step_executions SET status='Completed',result=$1,completed_step_index=0,completed_at=now() WHERE tenant_id=$2::uuid AND object_id=$3::uuid AND task_id=$4::uuid AND step_index=0",
-    )
-    .bind(serde_json::json!({"stored_result": true}))
-    .bind(fixture.tenant_id.to_string())
-    .bind(fixture.object_id.to_string())
-    .bind(task_id.to_string())
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
-
-    let mut handler_called = false;
-    let outcome = worker
-        .execute_step(
-            &fixture.scope,
-            &mut scheduled,
-            proof,
-            input_hash,
-            |_key| {
-                handler_called = true;
-                async { Ok(serde_json::json!({"unexpected": true})) }
+            [0x41_u8; 32],
+            |key| {
+                handled_keys.push(key.to_owned());
+                async { Ok(serde_json::json!({"step": 0})) }
             },
         )
         .await
         .unwrap();
-    assert!(!handler_called, "AlreadyCompleted must suppress handler I/O");
-    assert!(matches!(
-        outcome,
-        TaskStepOutcome::AlreadyCompleted { checkpoint: ref stored, result: ref result }
-            if stored == &checkpoint && result == &serde_json::json!({"stored_result": true})
-    ));
-    assert_eq!(scheduled.next_step_index(), Some(0));
+    assert!(matches!(first, TaskStepOutcome::Executed { .. }));
+    assert_eq!(scheduled.next_step_index(), Some(1));
+
+    // A successful completion advances the durable cursor atomically. A fresh
+    // execute_step call therefore starts step 1; step 0's handler is not called
+    // again and the TaskWorker never relies on a synthetic/inconsistent ledger.
+    let second = worker
+        .execute_step(
+            &fixture.scope,
+            &mut scheduled,
+            proof,
+            [0x42_u8; 32],
+            |key| {
+                handled_keys.push(key.to_owned());
+                async { Ok(serde_json::json!({"step": 1})) }
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(second, TaskStepOutcome::Executed { .. }));
+    assert_eq!(
+        handled_keys,
+        vec![
+            format!("qembed:task:{task_id}:step:0"),
+            format!("qembed:task:{task_id}:step:1"),
+        ],
+        "a completed step must never be sent to the handler again"
+    );
+    assert_eq!(scheduled.next_step_index(), Some(2));
     fixture.pool.close().await;
 }
 
