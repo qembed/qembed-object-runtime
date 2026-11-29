@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
 use qembed_domain::scope::Scope;
+use qembed_domain::task_step::{TaskStepCompletion, TaskStepIdentity, TaskStepStart, TaskStepStartRequest, TaskStepStore};
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use serde_json::Value;
@@ -641,6 +642,8 @@ pub enum TaskRepositoryError {
     DuplicateInvocation,
     InvalidPersistedValue(&'static str),
     InvalidRequestedState(&'static str),
+    StepInputMismatch,
+    StepIdentityMismatch,
 }
 
 impl fmt::Display for TaskRepositoryError {
@@ -661,6 +664,8 @@ impl fmt::Display for TaskRepositoryError {
             Self::InvalidPersistedValue(field) => {
                 write!(formatter, "persisted Task has invalid {field}")
             }
+            Self::StepInputMismatch => formatter.write_str("Task step retry input differs from the original request"),
+            Self::StepIdentityMismatch => formatter.write_str("Task step identity does not match the durable Task cursor"),
             Self::InvalidRequestedState(reason) => {
                 write!(formatter, "invalid Task write request: {reason}")
             }
