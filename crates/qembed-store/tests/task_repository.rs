@@ -926,3 +926,177 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
     assert_eq!(history, vec![checkpoint]);
     fixture.pool.close().await;
 }
+
+/// M4 acceptance T-26: durable Task and Checkpoint state is recovered by a
+/// fresh worker-side pool/repository after the previous worker has stopped.
+#[tokio::test]
+async fn m4_acceptance_task_and_checkpoint_survive_worker_restart() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .unwrap()
+    );
+
+    let first_claim = fixture
+        .repository
+        .claim_task(
+            &fixture.scope,
+            fixture.object_id,
+            task_id,
+            "m4-worker-before-restart",
+            30,
+        )
+        .await
+        .unwrap()
+        .expect("first worker should claim the Task");
+    let checkpoint = Checkpoint::new(
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"accepted_step": 0, "durable": true}),
+    );
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "m4-worker-before-restart",
+                    first_claim.fencing_token(),
+                    first_claim.task().version(),
+                    &checkpoint,
+                ),
+            )
+            .await
+            .unwrap()
+    );
+
+    // Stop the first worker's entire connection pool. The new repository below
+    // gets a fresh pool and fresh signing context, as a restarted process would.
+    fixture.pool.close().await;
+
+    let restored_pool = common::connect().await;
+    let restored_context = common::signed_context(&restored_pool).await;
+    let restored_repository = TaskRepository::new(restored_context);
+    let restored_task = restored_repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .expect("Task must survive worker restart");
+    assert_eq!(restored_task.last_checkpoint_sequence(), 1);
+    assert_eq!(restored_task.last_step_index(), Some(0));
+
+    let history = restored_repository
+        .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap();
+    assert_eq!(history, vec![checkpoint.clone()]);
+
+    // Reclaim the expired worker lease and verify the scheduler restores the
+    // same committed checkpoint rather than restarting from step zero.
+    sqlx::query(
+        "UPDATE object_tasks SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .execute(&restored_pool)
+    .await
+    .unwrap();
+    let resumed = restored_repository
+        .claim_task(
+            &fixture.scope,
+            fixture.object_id,
+            task_id,
+            "m4-worker-after-restart",
+            30,
+        )
+        .await
+        .unwrap()
+        .expect("restarted worker should reclaim the expired Task");
+    assert!(resumed.fencing_token() > first_claim.fencing_token());
+    assert_eq!(resumed.checkpoint(), Some(&checkpoint));
+    assert_eq!(resumed.task().last_step_index(), Some(0));
+    restored_pool.close().await;
+}
+
+/// M4 acceptance concurrency case: independent PostgreSQL pools racing for
+/// one Task must produce exactly one live Task lease.
+#[tokio::test]
+async fn m4_acceptance_competing_workers_claim_one_task_exclusively() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .unwrap()
+    );
+
+    let competing_pool = common::connect().await;
+    let competing_context = common::signed_context(&competing_pool).await;
+    let competing_repository = TaskRepository::new(competing_context);
+    let (first, second) = tokio::join!(
+        fixture.repository.claim_task(
+            &fixture.scope,
+            fixture.object_id,
+            task_id,
+            "m4-competing-worker-a",
+            30,
+        ),
+        competing_repository.claim_task(
+            &fixture.scope,
+            fixture.object_id,
+            task_id,
+            "m4-competing-worker-b",
+            30,
+        ),
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_ne!(
+        first.is_some(),
+        second.is_some(),
+        "exactly one independent worker may own the Task lease"
+    );
+    fixture.pool.close().await;
+    competing_pool.close().await;
+}
