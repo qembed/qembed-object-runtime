@@ -4,6 +4,9 @@ use qembed_domain::ids::{
     CallerId, InvocationId, ObjectId, ObjectVersionId, SnapshotId, TaskId, TenantId, TraceId,
 };
 use qembed_domain::invocation_lease::InvocationLeaseStore;
+use qembed_domain::invocation::FencingToken;
+use qembed_domain::task_step::InvocationLeaseProof;
+use qembed_runtime::task_worker::{TaskStepOutcome, TaskStepWorkerError, TaskWorker, TaskWorkerConfig};
 use qembed_domain::object::Object;
 use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
@@ -1099,4 +1102,530 @@ async fn m4_acceptance_competing_workers_claim_one_task_exclusively() {
     );
     fixture.pool.close().await;
     competing_pool.close().await;
+}
+
+
+async fn create_worker_task(fixture: &Fixture, task_id: TaskId) {
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                1,
+                fixture.second_invocation,
+            )
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn task_worker_execute_step_retries_started_handler_with_same_key_across_invocations() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    create_worker_task(&fixture, task_id).await;
+
+    let first_worker = TaskWorker::new(
+        fixture.repository.clone(),
+        TaskWorkerConfig::new("task-worker-a", 30).unwrap(),
+    );
+    let mut first_scheduled = first_worker
+        .claim(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let first_invocation_claim = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.first_invocation,
+            "invocation-worker-a",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let first_proof = InvocationLeaseProof::new(
+        fixture.first_invocation,
+        "invocation-worker-a",
+        first_invocation_claim.fencing_token(),
+    );
+
+    let input_hash = [0x39_u8; 32];
+    let mut first_key = None;
+    let failed = first_worker
+        .execute_step(
+            &fixture.scope,
+            &mut first_scheduled,
+            first_proof,
+            input_hash,
+            |key| {
+                first_key = Some(key.to_owned());
+                async { Err(std::io::Error::other("simulated handler interruption")) }
+            },
+        )
+        .await;
+    assert!(matches!(failed, Err(TaskStepWorkerError::Handler(_))));
+    let stable_key = first_key.expect("handler must receive the stable key");
+    assert_eq!(stable_key, format!("qembed:task:{task_id}:step:0"));
+    assert_eq!(first_scheduled.next_step_index(), Some(0));
+
+    // The first worker stopped after the durable Started marker. Reclaim the
+    // Task with a new fencing token and continue through a second Invocation.
+    sqlx::query(
+        "UPDATE object_tasks SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let second_worker = TaskWorker::new(
+        fixture.repository.clone(),
+        TaskWorkerConfig::new("task-worker-b", 30).unwrap(),
+    );
+    let mut second_scheduled = second_worker
+        .claim(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let second_invocation_claim = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.second_invocation,
+            "invocation-worker-b",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let second_proof = InvocationLeaseProof::new(
+        fixture.second_invocation,
+        "invocation-worker-b",
+        second_invocation_claim.fencing_token(),
+    );
+
+    let mut retry_key = None;
+    let outcome = second_worker
+        .execute_step(
+            &fixture.scope,
+            &mut second_scheduled,
+            second_proof,
+            input_hash,
+            |key| {
+                retry_key = Some(key.to_owned());
+                async { Ok(serde_json::json!({"completed": true})) }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry_key.as_deref(), Some(stable_key.as_str()));
+    assert!(matches!(outcome, TaskStepOutcome::Executed { .. }));
+    assert_eq!(second_scheduled.next_step_index(), Some(1));
+
+    let persisted = fixture
+        .repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.last_step_index(), Some(0));
+    assert_eq!(
+        fixture
+            .repository
+            .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    fixture.pool.close().await;
+}
+
+#[tokio::test]
+async fn task_worker_execute_step_skips_handler_for_already_completed_ledger_entry() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    create_worker_task(&fixture, task_id).await;
+
+    let worker = TaskWorker::new(
+        fixture.repository.clone(),
+        TaskWorkerConfig::new("already-completed-worker", 30).unwrap(),
+    );
+    let mut scheduled = worker
+        .claim(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let invocation_claim = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.first_invocation,
+            "already-completed-invocation",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let proof = InvocationLeaseProof::new(
+        fixture.first_invocation,
+        "already-completed-invocation",
+        invocation_claim.fencing_token(),
+    );
+    let identity = TaskStepIdentity::new(task_id, 0);
+    let input_hash = [0x41_u8; 32];
+    let lease = TaskStepLease::new(
+        &fixture
+            .repository
+            .claim_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                "already-completed-worker",
+                30,
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        "already-completed-worker",
+        fixture.first_invocation,
+        "already-completed-invocation",
+        invocation_claim.fencing_token(),
+    );
+
+    let started = fixture
+        .repository
+        .begin_step(
+            &fixture.scope,
+            TaskStepStartRequest {
+                lease,
+                identity,
+                input_hash,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(started, TaskStepStart::Execute { .. }));
+
+    // Seed the durable Completed result independently of the Task cursor. This
+    // isolates the worker's AlreadyCompleted branch; the normal successful
+    // completion path advances both atomically and therefore resumes at step 1.
+    let checkpoint = Checkpoint::new(
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"seeded_completed": true}),
+    );
+    sqlx::query(
+        "INSERT INTO task_checkpoints (tenant_id,object_id,task_id,invocation_id,sequence,step_index,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,1,0,$5)",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .bind(fixture.first_invocation.to_string())
+    .bind(checkpoint.state().clone())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE task_step_executions SET status='Completed',result=$1,completed_step_index=0,completed_at=now() WHERE tenant_id=$2::uuid AND object_id=$3::uuid AND task_id=$4::uuid AND step_index=0",
+    )
+    .bind(serde_json::json!({"stored_result": true}))
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let mut handler_called = false;
+    let outcome = worker
+        .execute_step(
+            &fixture.scope,
+            &mut scheduled,
+            proof,
+            input_hash,
+            |_key| {
+                handler_called = true;
+                async { Ok(serde_json::json!({"unexpected": true})) }
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!handler_called, "AlreadyCompleted must suppress handler I/O");
+    assert!(matches!(
+        outcome,
+        TaskStepOutcome::AlreadyCompleted { ref checkpoint: stored, ref result }
+            if stored == &checkpoint && result == &serde_json::json!({"stored_result": true})
+    ));
+    assert_eq!(scheduled.next_step_index(), Some(0));
+    fixture.pool.close().await;
+}
+
+async fn assert_task_worker_lease_loss(
+    expire_task_lease: bool,
+    expire_invocation_lease: bool,
+) {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    create_worker_task(&fixture, task_id).await;
+    let worker = TaskWorker::new(
+        fixture.repository.clone(),
+        TaskWorkerConfig::new("lease-loss-worker", 30).unwrap(),
+    );
+    let mut scheduled = worker
+        .claim(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let invocation_claim = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.first_invocation,
+            "lease-loss-invocation",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let proof = InvocationLeaseProof::new(
+        fixture.first_invocation,
+        "lease-loss-invocation",
+        invocation_claim.fencing_token(),
+    );
+    let pool = fixture.pool.clone();
+    let tenant_id = fixture.tenant_id;
+    let object_id = fixture.object_id;
+    let invocation_id = fixture.first_invocation;
+    let result = worker
+        .execute_step(
+            &fixture.scope,
+            &mut scheduled,
+            proof,
+            [0x52_u8; 32],
+            move |_key| async move {
+                if expire_task_lease {
+                    sqlx::query("UPDATE object_tasks SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid")
+                        .bind(tenant_id.to_string())
+                        .bind(object_id.to_string())
+                        .bind(task_id.to_string())
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                if expire_invocation_lease {
+                    sqlx::query("UPDATE object_invocations SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND id=$2::uuid")
+                        .bind(tenant_id.to_string())
+                        .bind(invocation_id.to_string())
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                Ok(serde_json::json!({"handler_ran": true}))
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(TaskStepWorkerError::LeaseLost)));
+    assert_eq!(scheduled.next_step_index(), Some(0));
+    let persisted = fixture
+        .repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.last_step_index(), None);
+    assert!(fixture
+        .repository
+        .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .is_empty());
+    let ledger_status: String = sqlx::query_scalar(
+        "SELECT status FROM task_step_executions WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=0",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(ledger_status, "Started");
+    fixture.pool.close().await;
+}
+
+#[tokio::test]
+async fn task_worker_execute_step_does_not_advance_after_task_lease_loss() {
+    assert_task_worker_lease_loss(true, false).await;
+}
+
+#[tokio::test]
+async fn task_worker_execute_step_does_not_advance_after_invocation_lease_loss() {
+    assert_task_worker_lease_loss(false, true).await;
+}
+
+#[tokio::test]
+async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_on_database_failure() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    create_worker_task(&fixture, task_id).await;
+    let task_claim = fixture
+        .repository
+        .claim_task(
+            &fixture.scope,
+            fixture.object_id,
+            task_id,
+            "atomicity-worker",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let invocation_claim = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.first_invocation,
+            "atomicity-invocation",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let lease = TaskStepLease::new(
+        &task_claim,
+        "atomicity-worker",
+        fixture.first_invocation,
+        "atomicity-invocation",
+        invocation_claim.fencing_token(),
+    );
+    let identity = TaskStepIdentity::new(task_id, 0);
+    let input_hash = [0x63_u8; 32];
+    assert!(matches!(
+        fixture
+            .repository
+            .begin_step(
+                &fixture.scope,
+                TaskStepStartRequest {
+                    lease: lease.clone(),
+                    identity: identity.clone(),
+                    input_hash,
+                },
+            )
+            .await
+            .unwrap(),
+        TaskStepStart::Execute { .. }
+    ));
+
+    let before_version: i64 = sqlx::query_scalar(
+        "SELECT version FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION public.rust099_reject_checkpoint_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'RUST-099 injected checkpoint insert failure'; END $$",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER rust099_reject_checkpoint_insert BEFORE INSERT ON task_checkpoints FOR EACH ROW EXECUTE FUNCTION public.rust099_reject_checkpoint_insert()",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let checkpoint = Checkpoint::new(
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"atomic": true}),
+    );
+    let error = fixture
+        .repository
+        .complete_step(
+            &fixture.scope,
+            TaskStepCompletion {
+                lease,
+                identity,
+                input_hash,
+                checkpoint,
+                result: serde_json::json!({"result": "must rollback"}),
+            },
+        )
+        .await
+        .expect_err("test trigger must abort complete_step after the cursor UPDATE");
+    assert!(error.to_string().contains("RUST-099 injected checkpoint insert failure"));
+
+    sqlx::query("DROP TRIGGER rust099_reject_checkpoint_insert ON task_checkpoints")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION public.rust099_reject_checkpoint_insert()")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+
+    // Read through fresh repository transactions after the failed transaction.
+    let persisted = fixture
+        .repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.version(), u64::try_from(before_version).unwrap());
+    assert_eq!(persisted.last_checkpoint_sequence(), 0);
+    assert_eq!(persisted.last_step_index(), None);
+    assert!(fixture
+        .repository
+        .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .is_empty());
+    let ledger_status: String = sqlx::query_scalar(
+        "SELECT status FROM task_step_executions WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=0",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(ledger_status, "Started");
+    fixture.pool.close().await;
 }
