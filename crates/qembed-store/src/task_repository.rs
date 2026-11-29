@@ -303,8 +303,13 @@ impl TaskLeaseStore for TaskRepository {
         let fencing_token = u64::try_from(claimed.try_get::<i64, _>("fencing_token")?)
             .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task fencing token"))?;
         let task = load_task_in_transaction(
-            transaction.connection(), scope.tenant_id(), object_id, task_id,
-        ).await?.ok_or(TaskRepositoryError::InvalidPersistedValue("claimed Task"))?;
+            transaction.connection(),
+            scope.tenant_id(),
+            object_id,
+            task_id,
+        )
+        .await?
+        .ok_or(TaskRepositoryError::InvalidPersistedValue("claimed Task"))?;
         let checkpoint_row = sqlx::query(
             "SELECT invocation_id::text, sequence, step_index, state FROM task_checkpoints WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid ORDER BY sequence DESC LIMIT 1"
         )
@@ -313,17 +318,29 @@ impl TaskLeaseStore for TaskRepository {
         .bind(task_id.to_string())
         .fetch_optional(transaction.connection())
         .await?;
-        let checkpoint = checkpoint_row.map(|row| {
-            let invocation_id = parse_id::<InvocationId>(
-                &row.try_get::<String, _>("invocation_id")?, "checkpoint invocation_id"
-            )?;
-            let sequence = u64::try_from(row.try_get::<i64, _>("sequence")?)
-                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint sequence"))?;
-            let step_index = u32::try_from(row.try_get::<i32, _>("step_index")?)
-                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint step_index"))?;
-            let state: Value = row.try_get("state")?;
-            Ok::<_, TaskRepositoryError>(Checkpoint::new(task_id, invocation_id, sequence, step_index, state))
-        }).transpose()?;
+        let checkpoint = checkpoint_row
+            .map(|row| {
+                let invocation_id = parse_id::<InvocationId>(
+                    &row.try_get::<String, _>("invocation_id")?,
+                    "checkpoint invocation_id",
+                )?;
+                let sequence = u64::try_from(row.try_get::<i64, _>("sequence")?).map_err(|_| {
+                    TaskRepositoryError::InvalidPersistedValue("checkpoint sequence")
+                })?;
+                let step_index =
+                    u32::try_from(row.try_get::<i32, _>("step_index")?).map_err(|_| {
+                        TaskRepositoryError::InvalidPersistedValue("checkpoint step_index")
+                    })?;
+                let state: Value = row.try_get("state")?;
+                Ok::<_, TaskRepositoryError>(Checkpoint::new(
+                    task_id,
+                    invocation_id,
+                    sequence,
+                    step_index,
+                    state,
+                ))
+            })
+            .transpose()?;
         transaction.commit().await?;
         Ok(Some(TaskLeaseClaim::new(task, checkpoint, fencing_token)))
     }
@@ -366,7 +383,9 @@ impl TaskLeaseStore for TaskRepository {
         let mut transaction = self.context.begin_principal(scope).await?;
         let sequence = to_i64(checkpoint.sequence(), "checkpoint sequence")?;
         let step_index = i32::try_from(checkpoint.step_index()).map_err(|_| {
-            TaskRepositoryError::InvalidRequestedState("checkpoint step index exceeds PostgreSQL INTEGER")
+            TaskRepositoryError::InvalidRequestedState(
+                "checkpoint step index exceeds PostgreSQL INTEGER",
+            )
         })?;
         let state = checkpoint.state().clone();
         let updated = sqlx::query(
@@ -405,9 +424,14 @@ impl TaskLeaseStore for TaskRepository {
     }
 }
 
-fn validate_task_lease_request(owner: &str, lease_seconds: u32) -> Result<(), TaskRepositoryError> {
+fn validate_task_lease_request(
+    owner: &str,
+    lease_seconds: u32,
+) -> Result<(), TaskRepositoryError> {
     if owner.trim().is_empty() || owner.len() > 128 || !(3..=3600).contains(&lease_seconds) {
-        return Err(TaskRepositoryError::InvalidRequestedState("invalid Task lease owner or duration"));
+        return Err(TaskRepositoryError::InvalidRequestedState(
+            "invalid Task lease owner or duration",
+        ));
     }
     Ok(())
 }
