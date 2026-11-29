@@ -683,6 +683,12 @@ SQLX_OFFLINE=true cargo check --workspace
   - Документ: [RUST-098 M4 release-gap review](docs/RUST-098_M4_RELEASE_GAP_REVIEW.md).
   - Evidence: [review PR #176](https://github.com/qembed/qembed-object-runtime/pull/176); исходные evidence: RUST-094 [CI #46266004308](https://github.com/qembed/qembed-object-runtime/actions/runs/46266004308), RUST-095 [CI #46267610608](https://github.com/qembed/qembed-object-runtime/actions/runs/46267610608), RUST-096 [CI #46289957134](https://github.com/qembed/qembed-object-runtime/actions/runs/46289957134), RUST-097 [CI #46290622680](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680), artifact `m4-acceptance-evidence-postgres-19` (2/2 passed; PostgreSQL 19.0 / pgvector 0.8.7).
 
+- [ ] **RUST-099 (M)** Закрыть G-01/G-02 M4 acceptance evidence для TaskWorker.
+  - G-01 runtime orchestration: PostgreSQL-backed tests вызывают настоящий `TaskWorker::execute_step`; проверяют передачу стабильного Task/step idempotency key, повтор с тем же key/input identity, отсутствие handler-вызова для `AlreadyCompleted`, независимую потерю Task lease и Invocation lease, отсутствие completion/cursor advancement при stale proof, а также recoverable Started state при ошибке handler.
+  - G-02 transaction atomicity: deterministic test-only PostgreSQL failure injection внутри `complete_step`; после rollback fresh transaction проверяет неизменность Task cursor/version, Checkpoint history и Started step-ledger row.
+  - Ограничения: без изменения Task/Checkpoint contract, без production fault switch, без G-03 PostgreSQL 15/16 matrix work; exactly-once arbitrary external effects не обещается.
+  - Charter: [RUST-099 TaskWorker acceptance tests](docs/RUST-099_TASKWORKER_ACCEPTANCE_TESTS.md).
+
 ---
 
 ## 13. Сквозные тестовые требования
