@@ -1,7 +1,7 @@
 # Rust Markdown documentation audit
 
-**Baseline:** `main` after the project-report consolidation merge  
-**Inventory:** 66 Markdown files (recursive tree, 2026-11-30)  
+**Baseline:** `main` after the project-report consolidation merge
+**Inventory:** 66 Markdown files (recursive tree, 2026-11-30)
 **Purpose:** per-file disposition before any archival or deletion.
 
 ## Disposition rules
