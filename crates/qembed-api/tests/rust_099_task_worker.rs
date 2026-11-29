@@ -256,7 +256,9 @@ async fn task_worker_retries_started_handler_with_same_key_across_invocations() 
             input_hash,
             |key| {
                 retry_key = Some(key.to_owned());
-                async { Ok::<serde_json::Value, std::io::Error>(serde_json::json!({"completed": true})) }
+                async {
+                    Ok::<serde_json::Value, std::io::Error>(serde_json::json!({"completed": true}))
+                }
             },
         )
         .await
