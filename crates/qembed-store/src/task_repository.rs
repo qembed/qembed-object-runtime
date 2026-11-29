@@ -533,7 +533,7 @@ impl TaskStepStore for TaskRepository {
 
         let mut transaction = self.context.begin_principal(scope).await?;
         let task = sqlx::query(
-            "SELECT last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status='Running' AND version=$4 AND lease_owner=$5 AND lease_until > now() AND fencing_token=$6 FOR UPDATE",
+            "SELECT last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status='Running' AND version=$4 AND lease_owner=$5 AND lease_until > now() AND fencing_token=$6 AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$1::uuid AND ti.object_id=$2::uuid AND ti.task_id=$3::uuid AND ti.invocation_id=$7::uuid) FOR UPDATE",
         )
         .bind(scope.tenant_id().to_string())
         .bind(lease.object_id.to_string())
@@ -541,6 +541,7 @@ impl TaskStepStore for TaskRepository {
         .bind(to_i64(lease.expected_version, "expected Task version")?)
         .bind(&lease.owner)
         .bind(to_i64(lease.fencing_token, "Task fencing token")?)
+        .bind(lease.invocation_id.to_string())
         .fetch_optional(transaction.connection())
         .await?
         .ok_or(TaskRepositoryError::StepIdentityMismatch)?;
