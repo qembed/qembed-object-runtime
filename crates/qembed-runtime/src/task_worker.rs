@@ -232,14 +232,11 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             .ok_or(TaskStepWorkerError::CursorExhausted)?;
         let identity = TaskStepIdentity::new(scheduled.task().id(), step_index);
         let lease = TaskStepLease::new(
-            scheduled.object_id(),
-            scheduled.task().id(),
+            &scheduled.claim,
+            self.config.worker_id.clone(),
             invocation_id,
             invocation_owner,
             invocation_fencing_token,
-            self.config.worker_id.clone(),
-            scheduled.fencing_token(),
-            scheduled.task().version(),
         );
         let start = self
             .store
