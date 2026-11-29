@@ -399,7 +399,7 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
         .unwrap()
         .expect("first worker should claim Pending Task");
     assert_eq!(first.task().status(), TaskStatus::Running);
-    assert_eq!(first.next_step_index(), 0);
+    assert_eq!(first.next_step_index(), Some(0));
 
     let first_checkpoint = Checkpoint::new(
         task_id,
@@ -453,7 +453,7 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
     assert_eq!(reclaimed.fencing_token(), first.fencing_token() + 1);
     assert_eq!(reclaimed.task().version(), first.task().version() + 1);
     assert_eq!(reclaimed.checkpoint(), Some(&first_checkpoint));
-    assert_eq!(reclaimed.next_step_index(), 1);
+    assert_eq!(reclaimed.next_step_index(), Some(1));
 
     assert!(
         !fixture
