@@ -75,8 +75,8 @@ The test must exercise real PostgreSQL transaction semantics and the actual repo
 
 ## 7. Evidence and results
 
-**PR:** [#178 — RUST-099 TaskWorker execution and atomic step completion](https://github.com/qembed/qembed-object-runtime/pull/178)  
-**Verified CI:** [run #46296741724](https://github.com/qembed/qembed-object-runtime/actions/runs/46296741724)  
+**PR:** [#178 — RUST-099 TaskWorker execution and atomic step completion](https://github.com/qembed/qembed-object-runtime/pull/178)
+**Verified CI:** [run #46296741724](https://github.com/qembed/qembed-object-runtime/actions/runs/46296741724)
 **Result:** 468 tests passed, 0 failed, 8 skipped. Rust formatting, workspace checks, Clippy, architecture-boundary check, SQLx metadata/offline checks, security compile-fail tests, and Tool Enablement Gate succeeded. PostgreSQL integration environment: PostgreSQL 19 / pgvector 0.8.7.
 
 G-01 tests:
