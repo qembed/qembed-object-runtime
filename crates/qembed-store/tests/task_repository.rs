@@ -1,5 +1,6 @@
 mod common;
 
+use qembed_domain::invocation_lease::InvocationLeaseStore;
 use qembed_domain::ids::{
     CallerId, InvocationId, ObjectId, ObjectVersionId, SnapshotId, TaskId, TenantId, TraceId,
 };
@@ -7,6 +8,7 @@ use qembed_domain::object::Object;
 use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
+use qembed_domain::invocation::FencingToken;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseStore};
 use qembed_domain::task_step::{
@@ -14,6 +16,7 @@ use qembed_domain::task_step::{
     TaskStepStore,
 };
 use qembed_domain::test_support::scope_for_tenant;
+use qembed_store::invocation_worker::PgExecutionStore;
 use qembed_store::object_repository::ObjectRepository;
 use qembed_store::run_migrations;
 use qembed_store::task_repository::{TaskRepository, TaskRepositoryError};
@@ -22,6 +25,7 @@ use sqlx::PgPool;
 struct Fixture {
     pool: PgPool,
     repository: TaskRepository,
+    execution_store: PgExecutionStore,
     scope: Scope,
     tenant_id: TenantId,
     object_id: ObjectId,
@@ -83,7 +87,8 @@ async fn setup() -> Fixture {
 
     Fixture {
         pool,
-        repository: TaskRepository::new(context),
+        repository: TaskRepository::new(context.clone()),
+        execution_store: PgExecutionStore::new(context),
         scope,
         tenant_id,
         object_id,
