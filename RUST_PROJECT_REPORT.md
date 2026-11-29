@@ -88,10 +88,9 @@ Mocks do not replace PostgreSQL evidence for database guarantees. Every complete
 | Provider/external integration coverage | Scope-dependent | Add real-provider or contract evidence only where the product requirements require it |
 | Documentation consolidation | IN PROGRESS | Complete file-by-file classification; preserve normative ADR/contracts and verified test evidence |
 
-### Known documentation inconsistency to resolve
+### Documentation consistency check
 
-The current README still describes Rust 1.85 and PostgreSQL 16.4, while the current roadmap and CI declare Rust 1.100.0 and PostgreSQL 19. This report follows the current roadmap/CI evidence. The compatibility question G-03 remains open; do not infer PG15/16 support.
-
+The repository README currently agrees with the recorded Rust 1.100.0 and PostgreSQL 19 / pgvector 0.8.7 CI baseline. The previously recorded README version mismatch is no longer present in the current tree.
 ## 6. Documentation policy
 
 This report is the primary project-status and work-history document.
