@@ -64,6 +64,38 @@ impl TaskLeaseClaim {
     }
 }
 
+/// Server-side inputs for one lease-fenced checkpoint commit.
+#[derive(Clone, Copy, Debug)]
+pub struct TaskCheckpointWrite<'a> {
+    pub object_id: ObjectId,
+    pub task_id: TaskId,
+    pub owner: &'a str,
+    pub fencing_token: u64,
+    pub expected_version: u64,
+    pub checkpoint: &'a Checkpoint,
+}
+
+impl<'a> TaskCheckpointWrite<'a> {
+    #[must_use]
+    pub const fn new(
+        object_id: ObjectId,
+        task_id: TaskId,
+        owner: &'a str,
+        fencing_token: u64,
+        expected_version: u64,
+        checkpoint: &'a Checkpoint,
+    ) -> Self {
+        Self {
+            object_id,
+            task_id,
+            owner,
+            fencing_token,
+            expected_version,
+            checkpoint,
+        }
+    }
+}
+
 /// Persistence boundary for Task scheduling and exclusive worker ownership.
 ///
 /// Implementations must atomically claim only Pending/Waiting Tasks or Tasks
@@ -102,11 +134,6 @@ pub trait TaskLeaseStore: Send + Sync {
     fn record_checkpoint_owned(
         &self,
         scope: &Scope,
-        object_id: ObjectId,
-        task_id: TaskId,
-        owner: &str,
-        fencing_token: u64,
-        expected_version: u64,
-        checkpoint: &Checkpoint,
+        write: TaskCheckpointWrite<'_>,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
