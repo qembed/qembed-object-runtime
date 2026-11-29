@@ -99,6 +99,27 @@ else
   cargo test --workspace 2>&1 | tee "$evidence_dir/cargo-test.log"
 fi
 
+# RUST-097: publish a focused, reproducible M4 acceptance report. The same
+# cases run in the full workspace suite above; this second invocation creates
+# a separately downloadable release-evidence artifact.
+if cargo nextest --version >/dev/null 2>&1; then
+  cargo nextest run -p qembed-store --test task_repository -E 'test(/m4_acceptance/)' --profile ci 2>&1 \\
+    | tee "$evidence_dir/m4-task-acceptance.log"
+else
+  cargo test -p qembed-store --test task_repository m4_acceptance -- --nocapture 2>&1 \\
+    | tee "$evidence_dir/m4-task-acceptance.log"
+fi
+
+{
+  echo "acceptance_test=T-26"
+  echo "criterion=Task and checkpoint survive worker restart"
+  echo "rust_commit_sha=${GITHUB_SHA:-local}"
+  echo "postgres_version=$(psql_in_test_db -Atc 'SHOW server_version')"
+  echo "pgvector_version=$(psql_in_test_db -Atc "SELECT extversion FROM pg_extension WHERE extname = 'vector'")"
+  echo "test_target=qembed-store --test task_repository"
+  echo "filter=m4_acceptance"
+} > "$evidence_dir/m4-task-acceptance-metadata.txt"
+
 # RUST-064: isolate the destructive recovery suite from pending invocation
 # rows left by the workspace tests. Keep NATS running so the test can exercise
 # real broker storage loss while PostgreSQL starts from a clean Rust schema.
