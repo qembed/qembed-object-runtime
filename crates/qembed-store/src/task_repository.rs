@@ -342,7 +342,85 @@ impl TaskLeaseStore for TaskRepository {
             })
             .transpose()?;
         transaction.commit().await?;
-        Ok(Some(TaskLeaseClaim::new(task, checkpoint, fencing_token)))
+        Ok(Some(TaskLeaseClaim::new(object_id, task, checkpoint, fencing_token)))
+    }
+
+    async fn claim_next_task(
+        &self,
+        scope: &Scope,
+        owner: &str,
+        lease_seconds: u32,
+    ) -> Result<Option<TaskLeaseClaim>, Self::Error> {
+        validate_task_lease_request(owner, lease_seconds)?;
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let claimed = sqlx::query(
+            "WITH candidate AS (SELECT tenant_id, object_id, id FROM object_tasks WHERE tenant_id=$1::uuid AND status IN ('Pending','Running','Waiting') AND ((lease_owner IS NULL AND lease_until IS NULL) OR lease_until < now()) AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=object_tasks.tenant_id AND ti.object_id=object_tasks.object_id AND ti.task_id=object_tasks.id) ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE object_tasks AS task SET status=CASE WHEN task.status IN ('Pending','Waiting') THEN 'Running' ELSE task.status END, version=CASE WHEN task.status IN ('Pending','Waiting') THEN task.version+1 ELSE task.version END, lease_owner=$2, lease_until=now()+make_interval(secs => $3::double precision), fencing_token=CASE WHEN task.lease_owner IS NULL THEN task.fencing_token ELSE task.fencing_token+1 END FROM candidate WHERE task.tenant_id=candidate.tenant_id AND task.object_id=candidate.object_id AND task.id=candidate.id RETURNING task.object_id::text AS object_id, task.id::text AS task_id, task.fencing_token"
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(owner)
+        .bind(f64::from(lease_seconds))
+        .fetch_optional(transaction.connection())
+        .await?;
+        let Some(claimed) = claimed else {
+            transaction.commit().await?;
+            return Ok(None);
+        };
+        let object_id = parse_id::<ObjectId>(
+            &claimed.try_get::<String, _>("object_id")?,
+            "Task object_id",
+        )?;
+        let task_id = parse_id::<TaskId>(
+            &claimed.try_get::<String, _>("task_id")?,
+            "Task id",
+        )?;
+        let fencing_token = u64::try_from(claimed.try_get::<i64, _>("fencing_token")?)
+            .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task fencing token"))?;
+        let task = load_task_in_transaction(
+            transaction.connection(),
+            scope.tenant_id(),
+            object_id,
+            task_id,
+        )
+        .await?
+        .ok_or(TaskRepositoryError::InvalidPersistedValue("claimed Task"))?;
+        let checkpoint_row = sqlx::query(
+            "SELECT invocation_id::text, sequence, step_index, state FROM task_checkpoints WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid ORDER BY sequence DESC LIMIT 1"
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .fetch_optional(transaction.connection())
+        .await?;
+        let checkpoint = checkpoint_row
+            .map(|row| {
+                let invocation_id = parse_id::<InvocationId>(
+                    &row.try_get::<String, _>("invocation_id")?,
+                    "checkpoint invocation_id",
+                )?;
+                let sequence = u64::try_from(row.try_get::<i64, _>("sequence")?).map_err(|_| {
+                    TaskRepositoryError::InvalidPersistedValue("checkpoint sequence")
+                })?;
+                let step_index =
+                    u32::try_from(row.try_get::<i32, _>("step_index")?).map_err(|_| {
+                        TaskRepositoryError::InvalidPersistedValue("checkpoint step_index")
+                    })?;
+                let state: Value = row.try_get("state")?;
+                Ok::<_, TaskRepositoryError>(Checkpoint::new(
+                    task_id,
+                    invocation_id,
+                    sequence,
+                    step_index,
+                    state,
+                ))
+            })
+            .transpose()?;
+        transaction.commit().await?;
+        Ok(Some(TaskLeaseClaim::new(
+            object_id,
+            task,
+            checkpoint,
+            fencing_token,
+        )))
     }
 
     async fn heartbeat_task(
