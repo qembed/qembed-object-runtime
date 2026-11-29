@@ -5,7 +5,7 @@ use std::{error::Error, fmt};
 use qembed_domain::{
     ids::{ObjectId, TaskId},
     scope::Scope,
-    task::Checkpoint,
+    task::{Checkpoint, TaskError},
     task_lease::{TaskLeaseClaim, TaskLeaseStore},
 };
 
@@ -42,6 +42,7 @@ impl Error for TaskWorkerConfigError {}
 pub enum TaskWorkerError<E> {
     Store(E),
     LeaseLost,
+    Domain(TaskError),
 }
 
 impl<E: fmt::Display> fmt::Display for TaskWorkerError<E> {
@@ -49,6 +50,7 @@ impl<E: fmt::Display> fmt::Display for TaskWorkerError<E> {
         match self {
             Self::Store(error) => write!(f, "Task worker store failed: {error}"),
             Self::LeaseLost => f.write_str("Task lease is no longer owned by this worker"),
+            Self::Domain(error) => write!(f, "Task checkpoint violates domain contract: {error:?}"),
         }
     }
 }
@@ -113,12 +115,18 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         &self,
         scope: &Scope,
         object_id: ObjectId,
-        scheduled: &ScheduledTask,
+        scheduled: &mut ScheduledTask,
         checkpoint: &Checkpoint,
     ) -> Result<bool, TaskWorkerError<S::Error>> {
-        self.store.record_checkpoint_owned(
+        let recorded = self.store.record_checkpoint_owned(
             scope, object_id, &self.config.worker_id, scheduled.fencing_token(),
             scheduled.task().version(), checkpoint,
-        ).await.map_err(TaskWorkerError::Store)
+        ).await.map_err(TaskWorkerError::Store)?;
+        if recorded {
+            let mut task = scheduled.task().clone();
+            task.record_checkpoint(checkpoint).map_err(TaskWorkerError::Domain)?;
+            scheduled.claim = TaskLeaseClaim::new(task, Some(checkpoint.clone()), scheduled.fencing_token());
+        }
+        Ok(recorded)
     }
 }
