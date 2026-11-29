@@ -524,3 +524,70 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
     );
     fixture.pool.close().await;
 }
+
+
+#[tokio::test]
+async fn task_scheduler_claims_distinct_eligible_tasks() {
+    let fixture = setup().await;
+    let first_task_id = TaskId::new();
+    let second_task_id = TaskId::new();
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(first_task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(second_task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                first_task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                second_task_id,
+                0,
+                fixture.second_invocation,
+            )
+            .await
+            .unwrap()
+    );
+
+    let (first, second) = tokio::join!(
+        fixture
+            .repository
+            .claim_next_task(&fixture.scope, "scheduler-a", 30),
+        fixture
+            .repository
+            .claim_next_task(&fixture.scope, "scheduler-b", 30),
+    );
+    let first = first.unwrap().expect("first scheduler should claim a Task");
+    let second = second.unwrap().expect("second scheduler should claim another Task");
+    assert_ne!(first.task().id(), second.task().id());
+    assert_eq!(first.object_id(), fixture.object_id);
+    assert_eq!(second.object_id(), fixture.object_id);
+    fixture.pool.close().await;
+}
