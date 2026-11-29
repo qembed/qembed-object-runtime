@@ -220,9 +220,12 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         invocation_fencing_token: FencingToken,
         input_hash: [u8; 32],
         handler: Handler,
-    ) -> Result<TaskStepOutcome, TaskStepWorkerError<S::Error, HandlerError>>
+    ) -> Result<
+        TaskStepOutcome,
+        TaskStepWorkerError<<S as TaskLeaseStore>::Error, HandlerError>,
+    >
     where
-        S: TaskStepStore,
+        S: TaskStepStore<Error = <S as TaskLeaseStore>::Error>,
         Handler: FnOnce(&str) -> HandlerFuture,
         HandlerFuture: Future<Output = Result<Value, HandlerError>>,
         HandlerError: Error + Send + Sync + 'static,
