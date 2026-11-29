@@ -4,7 +4,6 @@ use qembed_domain::ids::{
     CallerId, InvocationId, ObjectId, ObjectVersionId, SnapshotId, TaskId, TenantId, TraceId,
 };
 use qembed_domain::invocation_lease::InvocationLeaseStore;
-use qembed_domain::invocation::FencingToken;
 use qembed_domain::task_step::InvocationLeaseProof;
 use qembed_runtime::task_worker::{TaskStepOutcome, TaskStepWorkerError, TaskWorker, TaskWorkerConfig};
 use qembed_domain::object::Object;
@@ -1300,40 +1299,17 @@ async fn task_worker_execute_step_skips_handler_for_already_completed_ledger_ent
         "already-completed-invocation",
         invocation_claim.fencing_token(),
     );
-    let identity = TaskStepIdentity::new(task_id, 0);
     let input_hash = [0x41_u8; 32];
-    let lease = TaskStepLease::new(
-        &fixture
-            .repository
-            .claim_task(
-                &fixture.scope,
-                fixture.object_id,
-                task_id,
-                "already-completed-worker",
-                30,
-            )
-            .await
-            .unwrap()
-            .unwrap(),
-        "already-completed-worker",
-        fixture.first_invocation,
-        "already-completed-invocation",
-        invocation_claim.fencing_token(),
-    );
-
-    let started = fixture
-        .repository
-        .begin_step(
+    let interrupted = worker
+        .execute_step(
             &fixture.scope,
-            TaskStepStartRequest {
-                lease,
-                identity,
-                input_hash,
-            },
+            &mut scheduled,
+            proof.clone(),
+            input_hash,
+            |_key| async { Err(std::io::Error::other("seed Started ledger row")) },
         )
-        .await
-        .unwrap();
-    assert!(matches!(started, TaskStepStart::Execute { .. }));
+        .await;
+    assert!(matches!(interrupted, Err(TaskStepWorkerError::Handler(_))));
 
     // Seed the durable Completed result independently of the Task cursor. This
     // isolates the worker's AlreadyCompleted branch; the normal successful
@@ -1384,7 +1360,7 @@ async fn task_worker_execute_step_skips_handler_for_already_completed_ledger_ent
     assert!(!handler_called, "AlreadyCompleted must suppress handler I/O");
     assert!(matches!(
         outcome,
-        TaskStepOutcome::AlreadyCompleted { ref checkpoint: stored, ref result }
+        TaskStepOutcome::AlreadyCompleted { checkpoint: ref stored, result: ref result }
             if stored == &checkpoint && result == &serde_json::json!({"stored_result": true})
     ));
     assert_eq!(scheduled.next_step_index(), Some(0));
