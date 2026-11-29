@@ -605,7 +605,6 @@ async fn task_scheduler_claims_distinct_eligible_tasks() {
     fixture.pool.close().await;
 }
 
-
 #[tokio::test]
 async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed_steps() {
     let fixture = setup().await;
