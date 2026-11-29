@@ -40,6 +40,11 @@ Request:
 - New content returns 201 with `outcome: "created"`. Exact canonical content already stored for this tenant/object returns 200 with `outcome: "identical_content"` and the existing version/snapshot IDs.
 - A missing or cross-tenant object returns the same 404. Invalid request JSON/DTO returns 400.
 
-## Scope
+## Documentation scope
 
-This is a bounded Owner API transport increment, not completion of RUST-044. Publish, invoke, and the remaining end-to-end acceptance coverage are still outstanding. It does not start RUST-045.
+This page documents the Owner HTTP authentication boundary, invocation inspection and Draft version creation. The current implementation also includes trusted publication and invocation start:
+
+- Publication validation and Store atomicity are specified in [OWNER_API_PUBLICATION_VALIDATION.md](OWNER_API_PUBLICATION_VALIDATION.md).
+- Invocation idempotency and the atomic begin-invocation boundary are specified in [INVOCATION_IDEMPOTENCY_CONTRACT.md](INVOCATION_IDEMPOTENCY_CONTRACT.md) and [BEGIN_INVOCATION_TRANSACTION.md](BEGIN_INVOCATION_TRANSACTION.md).
+
+The route-level PostgreSQL integration evidence is recorded in the RUST-044 implementation history and the owner API integration tests. This page is not a statement that publish or invoke remain unimplemented.
