@@ -1,6 +1,6 @@
 # Task and Checkpoint persistence (RUST-094)
 
-**Status:** implementation in progress
+**Status:** RUST-094 persistence and RUST-095 scheduler/lease implementation complete
 **Contract:** docs/TASK_CHECKPOINT_DOMAIN_CONTRACT.md
 **Canonical SQL:** qembed/qembed-sql, Task/Checkpoint extension to the clean-install schema.
 
@@ -35,3 +35,9 @@ Every repository method uses the signed Principal transaction supplied by PgCont
 Rust PostgreSQL integration tests cover create/load, multiple Invocation children, duplicate attachment, stale CAS, valid and invalid Task transitions, checkpoint progression across Invocation boundaries, unattached Invocation rejection, immutable history reads, tenant isolation, and rollback after a failed parent insert.
 
 The canonical SQL smoke suite adds direct database assertions for Task lifecycle/cursor guards, immutable attachment/checkpoint history, and tenant RLS. T-26's full restart/recovery acceptance remains assigned to later scheduler/resume work; these repository tests do not claim crash-recovery completion.
+
+## Scheduler and worker ownership (RUST-095)
+
+The scheduler/worker boundary is documented in [TASK_SCHEDULER_WORKER.md](TASK_SCHEDULER_WORKER.md). Task scheduling uses tenant-scoped PostgreSQL candidate selection with SKIP LOCKED. Task lease owner, expiry and fencing token are independent of each child Invocation's execution lease.
+
+A claimed Task exposes its latest immutable Checkpoint and Task-wide next step index. Heartbeat and checkpoint commit are fenced by the exact Task identity, owner, live lease, fencing token and expected Task version. RUST-096 owns step-level idempotent resume and crash recovery; this persistence/scheduler layer does not claim those behaviors are complete.
