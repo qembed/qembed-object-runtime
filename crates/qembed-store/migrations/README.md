@@ -172,7 +172,7 @@ retained. GC is tenant-scoped, bounded to batches of 1–500 documents, and
 requires the trusted transaction tenant context.
 
 
-The RUST-094 migration adds the Task persistence slice to the Rust SQLx chain.
+The RUST-094 migration adds the Task persistence slice to the Rust SQLx chain. The RUST-096 migration adds the tenant-scoped Task step idempotency ledger. A Started row is committed before the handler runs and binds the Task/step to a stable idempotency key and immutable input hash. A retry may invoke the handler again only with that same key and input; the handler must honor the key. Completion, the Task cursor and immutable checkpoint are committed atomically. Completed step rows cannot be rewritten or deleted. The canonical clean-install definition and SQL smoke assertions live in `qembed/qembed-sql`.
 `object_tasks` stores the Task lifecycle, optimistic version and current
 checkpoint cursor. `task_invocations` is an append-only tenant/object-scoped
 parent-child relation, and `task_checkpoints` stores immutable progress history.
