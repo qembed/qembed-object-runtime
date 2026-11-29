@@ -4,7 +4,7 @@
 
 A Task is the durable parent for a multi-step operation. An Invocation is one execution attempt attached to that Task. The scheduler owns the Task lease; the existing InvocationWorker continues to own the independent Invocation lease and provider lifecycle.
 
-The Task lease is stored on `object_tasks` using `lease_owner`, `lease_until`, and `fencing_token`. Claim is a single PostgreSQL UPDATE, so two workers cannot both acquire the same live Task. A claim starts Pending/Waiting Tasks as Running. A Running Task can be reclaimed only after its previous lease expires. Reclaim advances the fencing token; a heartbeat cannot revive an expired lease.
+The Task lease is stored on `object_tasks` using `lease_owner`, `lease_until`, and `fencing_token`. `TaskWorker::claim_next` uses a tenant-scoped PostgreSQL candidate query with `FOR UPDATE SKIP LOCKED`, then atomically claims one eligible Task. Concurrent schedulers therefore claim different rows without waiting on each other's candidate locks. `claim_task` is also available when a specific Task ID is already known. A claim starts Pending/Waiting Tasks as Running. A Running Task can be reclaimed only after its previous lease expires. Reclaim advances the fencing token; a heartbeat cannot revive an expired lease.
 
 ## Worker contract
 
