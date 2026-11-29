@@ -6,7 +6,6 @@ CREATE TABLE IF NOT EXISTS task_step_executions (
     object_id UUID NOT NULL,
     task_id UUID NOT NULL,
     step_index INTEGER NOT NULL CHECK (step_index >= 0),
-    invocation_id UUID NOT NULL,
     idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 200),
     input_hash BYTEA NOT NULL CHECK (octet_length(input_hash) = 32),
     status TEXT NOT NULL CHECK (status IN ('Started','Completed')),
@@ -16,8 +15,8 @@ CREATE TABLE IF NOT EXISTS task_step_executions (
     completed_at TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, object_id, task_id, step_index),
     UNIQUE (tenant_id, object_id, task_id, idempotency_key),
-    FOREIGN KEY (tenant_id, object_id, task_id, invocation_id)
-        REFERENCES task_invocations(tenant_id, object_id, task_id, invocation_id),
+    FOREIGN KEY (tenant_id, object_id, task_id)
+        REFERENCES object_tasks(tenant_id, object_id, id),
     FOREIGN KEY (tenant_id, object_id, task_id, completed_step_index)
         REFERENCES task_checkpoints(tenant_id, object_id, task_id, step_index),
     CHECK ((status = 'Started' AND result IS NULL
@@ -38,10 +37,10 @@ BEGIN
         RETURN NEW;
     END IF;
     IF (NEW.tenant_id, NEW.object_id, NEW.task_id, NEW.step_index,
-        NEW.invocation_id, NEW.idempotency_key, NEW.input_hash, NEW.started_at)
+        NEW.idempotency_key, NEW.input_hash, NEW.started_at)
        IS DISTINCT FROM
        (OLD.tenant_id, OLD.object_id, OLD.task_id, OLD.step_index,
-        OLD.invocation_id, OLD.idempotency_key, OLD.input_hash, OLD.started_at) THEN
+        OLD.idempotency_key, OLD.input_hash, OLD.started_at) THEN
         RAISE EXCEPTION 'Task step execution identity is immutable'
             USING ERRCODE = '55000';
     END IF;
