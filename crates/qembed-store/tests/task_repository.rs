@@ -1570,12 +1570,14 @@ async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_o
     assert_eq!(persisted.version(), u64::try_from(before_version).unwrap());
     assert_eq!(persisted.last_checkpoint_sequence(), 0);
     assert_eq!(persisted.last_step_index(), None);
-    assert!(fixture
-        .repository
-        .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        fixture
+            .repository
+            .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let ledger_status: String = sqlx::query_scalar(
         "SELECT status FROM task_step_executions WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=0",
     )
