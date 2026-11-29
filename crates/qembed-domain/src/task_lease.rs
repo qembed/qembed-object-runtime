@@ -19,18 +19,32 @@ pub struct TaskLeaseClaim {
 
 impl TaskLeaseClaim {
     #[must_use]
-    pub const fn new(task: Task, checkpoint: Option<Checkpoint>, fencing_token: u64) -> Self {
-        Self { task, checkpoint, fencing_token }
+    pub const fn new(
+        task: Task,
+        checkpoint: Option<Checkpoint>,
+        fencing_token: u64,
+    ) -> Self {
+        Self {
+            task,
+            checkpoint,
+            fencing_token,
+        }
     }
 
     #[must_use]
-    pub const fn task(&self) -> &Task { &self.task }
+    pub const fn task(&self) -> &Task {
+        &self.task
+    }
 
     #[must_use]
-    pub const fn checkpoint(&self) -> Option<&Checkpoint> { self.checkpoint.as_ref() }
+    pub const fn checkpoint(&self) -> Option<&Checkpoint> {
+        self.checkpoint.as_ref()
+    }
 
     #[must_use]
-    pub const fn fencing_token(&self) -> u64 { self.fencing_token }
+    pub const fn fencing_token(&self) -> u64 {
+        self.fencing_token
+    }
 
     /// First step not yet represented by a committed checkpoint.
     #[must_use]
