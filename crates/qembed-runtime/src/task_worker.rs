@@ -369,7 +369,7 @@ mod tests {
         },
         test_support::scope_for_tenant,
     };
-    use std::{future::Future, io};
+    use std::io;
 
     struct AlreadyCompletedStore {
         claim: TaskLeaseClaim,
@@ -380,28 +380,27 @@ mod tests {
     impl TaskLeaseStore for AlreadyCompletedStore {
         type Error = io::Error;
 
-        fn claim_task(
+        async fn claim_task(
             &self,
             _scope: &Scope,
             _object_id: ObjectId,
             _task_id: TaskId,
             _owner: &str,
             _lease_seconds: u32,
-        ) -> impl Future<Output = Result<Option<TaskLeaseClaim>, Self::Error>> + Send {
-            let claim = self.claim.clone();
-            async move { Ok(Some(claim)) }
+        ) -> Result<Option<TaskLeaseClaim>, Self::Error> {
+            Ok(Some(self.claim.clone()))
         }
 
-        fn claim_next_task(
+        async fn claim_next_task(
             &self,
             _scope: &Scope,
             _owner: &str,
             _lease_seconds: u32,
-        ) -> impl Future<Output = Result<Option<TaskLeaseClaim>, Self::Error>> + Send {
-            async { Ok(None) }
+        ) -> Result<Option<TaskLeaseClaim>, Self::Error> {
+            Ok(None)
         }
 
-        fn heartbeat_task(
+        async fn heartbeat_task(
             &self,
             _scope: &Scope,
             _object_id: ObjectId,
@@ -409,38 +408,39 @@ mod tests {
             _owner: &str,
             _fencing_token: u64,
             _lease_seconds: u32,
-        ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-            async { Ok(true) }
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
         }
 
-        fn record_checkpoint_owned(
+        async fn record_checkpoint_owned(
             &self,
             _scope: &Scope,
             _write: TaskCheckpointWrite<'_>,
-        ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-            async { Ok(true) }
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
         }
     }
 
     impl TaskStepStore for AlreadyCompletedStore {
         type Error = io::Error;
 
-        fn begin_step(
+        async fn begin_step(
             &self,
             _scope: &Scope,
             _request: TaskStepStartRequest,
-        ) -> impl Future<Output = Result<TaskStepStart, Self::Error>> + Send {
-            let checkpoint = self.checkpoint.clone();
-            let result = self.result.clone();
-            async move { Ok(TaskStepStart::AlreadyCompleted { checkpoint, result }) }
+        ) -> Result<TaskStepStart, Self::Error> {
+            Ok(TaskStepStart::AlreadyCompleted {
+                checkpoint: self.checkpoint.clone(),
+                result: self.result.clone(),
+            })
         }
 
-        fn complete_step(
+        async fn complete_step(
             &self,
             _scope: &Scope,
             _completion: TaskStepCompletion,
-        ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-            async { Ok(true) }
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
         }
     }
 
