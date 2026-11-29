@@ -106,8 +106,7 @@ if cargo nextest --version >/dev/null 2>&1; then
   cargo nextest run -p qembed-store --test task_repository -E 'test(/m4_acceptance/)' --profile ci 2>&1 \\
     | tee "$evidence_dir/m4-task-acceptance.log"
 else
-  cargo test -p qembed-store --test task_repository m4_acceptance -- --nocapture 2>&1 \\
-    | tee "$evidence_dir/m4-task-acceptance.log"
+  cargo test -p qembed-store --test task_repository m4_acceptance -- --nocapture 2>&1 | tee "$evidence_dir/m4-task-acceptance.log"
 fi
 
 {
