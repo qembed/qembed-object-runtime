@@ -9,7 +9,7 @@ use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
-use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseStore};
+use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use qembed_domain::task_step::{
     TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest,
     TaskStepStore,
@@ -666,14 +666,11 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
     let identity = TaskStepIdentity::new(task_id, 0);
     let input_hash = [0x5a_u8; 32];
     let first_lease = TaskStepLease::new(
-        fixture.object_id,
-        task_id,
+        &first_claim,
+        "step-worker-a",
         fixture.first_invocation,
         "invocation-worker-a",
         first_invocation_claim.fencing_token(),
-        "step-worker-a",
-        first_claim.fencing_token(),
-        first_claim.task().version(),
     );
     let started = fixture
         .repository
@@ -741,14 +738,11 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .unwrap()
         .expect("second Invocation lease should be claimed");
     let second_lease = TaskStepLease::new(
-        fixture.object_id,
-        task_id,
+        &reclaimed,
+        "step-worker-b",
         fixture.second_invocation,
         "invocation-worker-b",
         second_invocation_claim.fencing_token(),
-        "step-worker-b",
-        reclaimed.fencing_token(),
-        reclaimed.task().version(),
     );
     let resumed = fixture
         .repository
@@ -813,15 +807,18 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .await
         .unwrap()
         .expect("expired Invocation lease should be reclaimed");
-    let second_lease = TaskStepLease::new(
+    let refreshed_claim = TaskLeaseClaim::new(
         fixture.object_id,
-        task_id,
+        persisted.clone(),
+        Some(checkpoint.clone()),
+        reclaimed.fencing_token(),
+    );
+    let second_lease = TaskStepLease::new(
+        &refreshed_claim,
+        "step-worker-b",
         fixture.second_invocation,
         "invocation-worker-b2",
         reclaimed_invocation.fencing_token(),
-        "step-worker-b",
-        reclaimed.fencing_token(),
-        reclaimed.task().version(),
     );
     let retry_after_invocation_reclaim = fixture
         .repository
@@ -863,14 +860,11 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .unwrap()
         .unwrap();
     let refreshed_lease = TaskStepLease::new(
-        fixture.object_id,
-        task_id,
+        &refreshed_claim,
+        "step-worker-b",
         fixture.second_invocation,
         "invocation-worker-b2",
         reclaimed_invocation.fencing_token(),
-        "step-worker-b",
-        reclaimed.fencing_token(),
-        persisted.version(),
     );
     let already_completed = fixture
         .repository
