@@ -9,6 +9,7 @@ use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseStore};
+use qembed_domain::task_step::{TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest, TaskStepStore};
 use qembed_domain::test_support::scope_for_tenant;
 use qembed_store::object_repository::ObjectRepository;
 use qembed_store::run_migrations;
@@ -598,5 +599,98 @@ async fn task_scheduler_claims_distinct_eligible_tasks() {
     assert_ne!(first.task().id(), second.task().id());
     assert_eq!(first.object_id(), fixture.object_id);
     assert_eq!(second.object_id(), fixture.object_id);
+    fixture.pool.close().await;
+}
+
+
+#[tokio::test]
+async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed_steps() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    fixture.repository.create_task(&fixture.scope, fixture.object_id, &Task::new(task_id, fixture.tenant_id))
+        .await.unwrap();
+    fixture.repository.attach_invocation(&fixture.scope, fixture.object_id, task_id, 0, fixture.first_invocation)
+        .await.unwrap();
+    fixture.repository.attach_invocation(&fixture.scope, fixture.object_id, task_id, 1, fixture.second_invocation)
+        .await.unwrap();
+
+    let first_claim = fixture.repository.claim_task(&fixture.scope, fixture.object_id, task_id, "step-worker-a", 30)
+        .await.unwrap().expect("first worker claims Task");
+    let identity = TaskStepIdentity::new(task_id, 0);
+    let input_hash = [0x5a_u8; 32];
+    let first_lease = TaskStepLease::new(
+        fixture.object_id, task_id, fixture.first_invocation, "step-worker-a",
+        first_claim.fencing_token(), first_claim.task().version(),
+    );
+    let started = fixture.repository.begin_step(&fixture.scope, TaskStepStartRequest {
+        lease: first_lease.clone(), identity: identity.clone(), input_hash,
+    }).await.unwrap();
+    let stable_key = match started {
+        TaskStepStart::Execute { idempotency_key } => idempotency_key,
+        other => panic!("new step should start execution, got {other:?}"),
+    };
+    assert_eq!(stable_key, identity.idempotency_key());
+
+    let changed_input = fixture.repository.begin_step(&fixture.scope, TaskStepStartRequest {
+        lease: first_lease, identity: identity.clone(), input_hash: [0x6b_u8; 32],
+    }).await;
+    assert!(matches!(changed_input, Err(TaskRepositoryError::StepInputMismatch)));
+
+    // Simulate process death after the Started marker and an external side effect,
+    // but before the Task checkpoint/Completed transaction.
+    sqlx::query("UPDATE object_tasks SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid")
+        .bind(fixture.tenant_id.to_string()).bind(fixture.object_id.to_string()).bind(task_id.to_string())
+        .execute(&fixture.pool).await.unwrap();
+
+    let reclaimed = fixture.repository.claim_task(&fixture.scope, fixture.object_id, task_id, "step-worker-b", 30)
+        .await.unwrap().expect("second worker reclaims expired Task");
+    assert!(reclaimed.fencing_token() > first_claim.fencing_token());
+    let second_lease = TaskStepLease::new(
+        fixture.object_id, task_id, fixture.second_invocation, "step-worker-b",
+        reclaimed.fencing_token(), reclaimed.task().version(),
+    );
+    let resumed = fixture.repository.begin_step(&fixture.scope, TaskStepStartRequest {
+        lease: second_lease.clone(), identity: identity.clone(), input_hash,
+    }).await.unwrap();
+    match resumed {
+        TaskStepStart::Execute { idempotency_key } => assert_eq!(idempotency_key, stable_key),
+        other => panic!("Started step should resume with same key, got {other:?}"),
+    }
+
+    let checkpoint = Checkpoint::new(task_id, fixture.second_invocation, 1, 0, serde_json::json!({"step": "done"}));
+    assert!(fixture.repository.complete_step(&fixture.scope, TaskStepCompletion {
+        lease: second_lease.clone(),
+        identity: identity.clone(),
+        input_hash,
+        checkpoint: checkpoint.clone(),
+        result: serde_json::json!({"output": "durable"}),
+    }).await.unwrap());
+
+    let persisted = fixture.repository.load_task(&fixture.scope, fixture.object_id, task_id)
+        .await.unwrap().unwrap();
+    let refreshed_lease = TaskStepLease::new(
+        fixture.object_id, task_id, fixture.second_invocation, "step-worker-b",
+        reclaimed.fencing_token(), persisted.version(),
+    );
+    let already_completed = fixture.repository.begin_step(&fixture.scope, TaskStepStartRequest {
+        lease: refreshed_lease.clone(), identity, input_hash,
+    }).await.unwrap();
+    match already_completed {
+        TaskStepStart::AlreadyCompleted { checkpoint: stored, result } => {
+            assert_eq!(stored, checkpoint);
+            assert_eq!(result, serde_json::json!({"output": "durable"}));
+        }
+        other => panic!("completed step must be skipped, got {other:?}"),
+    }
+
+    let next_step = fixture.repository.begin_step(&fixture.scope, TaskStepStartRequest {
+        lease: refreshed_lease,
+        identity: TaskStepIdentity::new(task_id, 1),
+        input_hash: [0x7c_u8; 32],
+    }).await.unwrap();
+    assert!(matches!(next_step, TaskStepStart::Execute { .. }));
+    let history = fixture.repository.list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+        .await.unwrap();
+    assert_eq!(history, vec![checkpoint]);
     fixture.pool.close().await;
 }
