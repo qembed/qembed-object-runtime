@@ -807,14 +807,14 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .await
         .unwrap()
         .expect("expired Invocation lease should be reclaimed");
-    let refreshed_claim = TaskLeaseClaim::new(
+    let retry_claim = TaskLeaseClaim::new(
         fixture.object_id,
-        persisted.clone(),
-        Some(checkpoint.clone()),
+        reclaimed.task().clone(),
+        reclaimed.checkpoint().cloned(),
         reclaimed.fencing_token(),
     );
     let second_lease = TaskStepLease::new(
-        &refreshed_claim,
+        &retry_claim,
         "step-worker-b",
         fixture.second_invocation,
         "invocation-worker-b2",
@@ -859,8 +859,14 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .await
         .unwrap()
         .unwrap();
+    let completed_claim = TaskLeaseClaim::new(
+        fixture.object_id,
+        persisted.clone(),
+        Some(checkpoint.clone()),
+        reclaimed.fencing_token(),
+    );
     let refreshed_lease = TaskStepLease::new(
-        &refreshed_claim,
+        &completed_claim,
         "step-worker-b",
         fixture.second_invocation,
         "invocation-worker-b2",
