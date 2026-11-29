@@ -658,12 +658,20 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .await
         .unwrap()
         .expect("first worker claims Task");
+    let first_invocation_claim = fixture
+        .execution_store
+        .claim_invocation(&fixture.scope, fixture.first_invocation, "invocation-worker-a", 30)
+        .await
+        .unwrap()
+        .expect("first Invocation lease should be claimed");
     let identity = TaskStepIdentity::new(task_id, 0);
     let input_hash = [0x5a_u8; 32];
     let first_lease = TaskStepLease::new(
         fixture.object_id,
         task_id,
         fixture.first_invocation,
+        "invocation-worker-a",
+        first_invocation_claim.fencing_token(),
         "step-worker-a",
         first_claim.fencing_token(),
         first_claim.task().version(),
@@ -727,10 +735,18 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .unwrap()
         .expect("second worker reclaims expired Task");
     assert!(reclaimed.fencing_token() > first_claim.fencing_token());
+    let second_invocation_claim = fixture
+        .execution_store
+        .claim_invocation(&fixture.scope, fixture.second_invocation, "invocation-worker-b", 30)
+        .await
+        .unwrap()
+        .expect("second Invocation lease should be claimed");
     let second_lease = TaskStepLease::new(
         fixture.object_id,
         task_id,
         fixture.second_invocation,
+        "invocation-worker-b",
+        second_invocation_claim.fencing_token(),
         "step-worker-b",
         reclaimed.fencing_token(),
         reclaimed.task().version(),
@@ -759,6 +775,71 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         0,
         serde_json::json!({"step": "done"}),
     );
+
+    // The Task lease alone is insufficient: an expired child Invocation lease
+    // must also prevent the checkpoint/Completed commit.
+    sqlx::query(
+        "UPDATE object_invocations SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND id=$2::uuid",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.second_invocation.to_string())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    assert!(
+        !fixture
+            .repository
+            .complete_step(
+                &fixture.scope,
+                TaskStepCompletion {
+                    lease: second_lease.clone(),
+                    identity: identity.clone(),
+                    input_hash,
+                    checkpoint: checkpoint.clone(),
+                    result: serde_json::json!({"output": "durable"}),
+                },
+            )
+            .await
+            .unwrap()
+    );
+
+    let reclaimed_invocation = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.second_invocation,
+            "invocation-worker-b2",
+            30,
+        )
+        .await
+        .unwrap()
+        .expect("expired Invocation lease should be reclaimed");
+    let second_lease = TaskStepLease::new(
+        fixture.object_id,
+        task_id,
+        fixture.second_invocation,
+        "invocation-worker-b2",
+        reclaimed_invocation.fencing_token(),
+        "step-worker-b",
+        reclaimed.fencing_token(),
+        reclaimed.task().version(),
+    );
+    let retry_after_invocation_reclaim = fixture
+        .repository
+        .begin_step(
+            &fixture.scope,
+            TaskStepStartRequest {
+                lease: second_lease.clone(),
+                identity: identity.clone(),
+                input_hash,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        retry_after_invocation_reclaim,
+        TaskStepStart::Execute { .. }
+    ));
     assert!(
         fixture
             .repository
@@ -786,6 +867,8 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         fixture.object_id,
         task_id,
         fixture.second_invocation,
+        "invocation-worker-b2",
+        reclaimed_invocation.fencing_token(),
         "step-worker-b",
         reclaimed.fencing_token(),
         persisted.version(),
