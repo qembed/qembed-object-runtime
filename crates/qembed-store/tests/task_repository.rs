@@ -1203,12 +1203,15 @@ async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_o
     .await
     .unwrap();
 
-    sqlx::query(
-        "CREATE OR REPLACE FUNCTION public.rust099_reject_checkpoint_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'RUST-099 injected checkpoint insert failure'; END $$",
-    )
-    .execute(&fixture.pool)
-    .await
-    .unwrap();
+    let trigger_function = format!(
+        "CREATE OR REPLACE FUNCTION public.rust099_reject_checkpoint_insert() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN IF NEW.tenant_id = '{}'::uuid AND NEW.task_id = '{}'::uuid THEN RAISE EXCEPTION 'RUST-099 injected checkpoint insert failure'; END IF; RETURN NEW; END $",
+        fixture.tenant_id,
+        task_id,
+    );
+    sqlx::query(&trigger_function)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
     sqlx::query(
         "CREATE TRIGGER rust099_reject_checkpoint_insert BEFORE INSERT ON task_checkpoints FOR EACH ROW EXECUTE FUNCTION public.rust099_reject_checkpoint_insert()",
     )
