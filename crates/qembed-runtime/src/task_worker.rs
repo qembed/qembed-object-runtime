@@ -355,7 +355,6 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,12 +432,7 @@ mod tests {
         ) -> impl Future<Output = Result<TaskStepStart, Self::Error>> + Send {
             let checkpoint = self.checkpoint.clone();
             let result = self.result.clone();
-            async move {
-                Ok(TaskStepStart::AlreadyCompleted {
-                    checkpoint,
-                    result,
-                })
-            }
+            async move { Ok(TaskStepStart::AlreadyCompleted { checkpoint, result }) }
         }
 
         fn complete_step(
@@ -465,12 +459,7 @@ mod tests {
         );
         let result = serde_json::json!({"result": "persisted"});
         let store = AlreadyCompletedStore {
-            claim: TaskLeaseClaim::new(
-                object_id,
-                Task::new(task_id, tenant_id),
-                None,
-                7,
-            ),
+            claim: TaskLeaseClaim::new(object_id, Task::new(task_id, tenant_id), None, 7),
             checkpoint: checkpoint.clone(),
             result: result.clone(),
         };
@@ -484,8 +473,11 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let invocation_lease =
-            InvocationLeaseProof::new(invocation_id, "invocation-worker", FencingToken::from_value(3));
+        let invocation_lease = InvocationLeaseProof::new(
+            invocation_id,
+            "invocation-worker",
+            FencingToken::from_value(3),
+        );
         let mut handler_called = false;
 
         let outcome = worker
@@ -496,9 +488,7 @@ mod tests {
                 [0x71_u8; 32],
                 |_key| {
                     handler_called = true;
-                    async {
-                        Ok::<Value, io::Error>(serde_json::json!({"unexpected": true}))
-                    }
+                    async { Ok::<Value, io::Error>(serde_json::json!({"unexpected": true})) }
                 },
             )
             .await
