@@ -455,11 +455,17 @@ impl TaskLeaseStore for TaskRepository {
         &self,
         scope: &Scope,
         object_id: ObjectId,
+        task_id: TaskId,
         owner: &str,
         fencing_token: u64,
         expected_version: u64,
         checkpoint: &Checkpoint,
     ) -> Result<bool, Self::Error> {
+        if checkpoint.task_id() != task_id {
+            return Err(TaskRepositoryError::InvalidRequestedState(
+                "checkpoint Task ID differs from the claimed Task",
+            ));
+        }
         let mut transaction = self.context.begin_principal(scope).await?;
         let sequence = to_i64(checkpoint.sequence(), "checkpoint sequence")?;
         let step_index = i32::try_from(checkpoint.step_index()).map_err(|_| {
