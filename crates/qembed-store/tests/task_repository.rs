@@ -8,6 +8,7 @@ use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
 use qembed_domain::snapshot::SnapshotBuilder;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
+use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseStore};
 use qembed_domain::test_support::scope_for_tenant;
 use qembed_store::object_repository::ObjectRepository;
 use qembed_store::run_migrations;
@@ -351,5 +352,251 @@ async fn task_repository_rejects_tenant_mismatch_and_rolls_back_failed_creation(
     .await
     .expect("rollback should be queryable");
     assert_eq!(persisted, 0);
+    fixture.pool.close().await;
+}
+
+#[tokio::test]
+async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    let task = Task::new(task_id, fixture.tenant_id);
+    fixture
+        .repository
+        .create_task(&fixture.scope, fixture.object_id, &task)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                1,
+                fixture.second_invocation
+            )
+            .await
+            .unwrap()
+    );
+
+    let first = fixture
+        .repository
+        .claim_task(&fixture.scope, fixture.object_id, task_id, "worker-a", 30)
+        .await
+        .unwrap()
+        .expect("first worker should claim Pending Task");
+    assert_eq!(first.task().status(), TaskStatus::Running);
+    assert_eq!(first.next_step_index(), Some(0));
+
+    let first_checkpoint = Checkpoint::new(
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"completed": 0}),
+    );
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "worker-a",
+                    first.fencing_token(),
+                    first.task().version(),
+                    &first_checkpoint,
+                ),
+            )
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        fixture
+            .repository
+            .claim_task(&fixture.scope, fixture.object_id, task_id, "worker-b", 30)
+            .await
+            .unwrap()
+            .is_none(),
+        "a live Task lease excludes competing workers"
+    );
+
+    sqlx::query(
+        "UPDATE object_tasks SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid"
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let reclaimed = fixture
+        .repository
+        .claim_task(&fixture.scope, fixture.object_id, task_id, "worker-b", 30)
+        .await
+        .unwrap()
+        .expect("expired Task lease should be reclaimable");
+    assert_eq!(reclaimed.fencing_token(), first.fencing_token() + 1);
+    assert_eq!(reclaimed.task().version(), first.task().version() + 1);
+    assert_eq!(reclaimed.checkpoint(), Some(&first_checkpoint));
+    assert_eq!(reclaimed.next_step_index(), Some(1));
+
+    assert!(
+        !fixture
+            .repository
+            .heartbeat_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                "worker-a",
+                first.fencing_token(),
+                30
+            )
+            .await
+            .unwrap(),
+        "the previous owner cannot revive an expired lease"
+    );
+
+    let next_checkpoint = Checkpoint::new(
+        task_id,
+        fixture.second_invocation,
+        2,
+        1,
+        serde_json::json!({"completed": 1}),
+    );
+    assert!(
+        !fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "worker-a",
+                    first.fencing_token(),
+                    reclaimed.task().version(),
+                    &next_checkpoint,
+                ),
+            )
+            .await
+            .unwrap(),
+        "the stale fencing token cannot advance Task progress"
+    );
+
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                TaskCheckpointWrite::new(
+                    fixture.object_id,
+                    task_id,
+                    "worker-b",
+                    reclaimed.fencing_token(),
+                    reclaimed.task().version(),
+                    &next_checkpoint,
+                ),
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .heartbeat_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                "worker-b",
+                reclaimed.fencing_token(),
+                30
+            )
+            .await
+            .unwrap()
+    );
+    fixture.pool.close().await;
+}
+
+#[tokio::test]
+async fn task_scheduler_claims_distinct_eligible_tasks() {
+    let fixture = setup().await;
+    let first_task_id = TaskId::new();
+    let second_task_id = TaskId::new();
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(first_task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(second_task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                first_task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                second_task_id,
+                0,
+                fixture.second_invocation,
+            )
+            .await
+            .unwrap()
+    );
+
+    let (first, second) = tokio::join!(
+        fixture
+            .repository
+            .claim_next_task(&fixture.scope, "scheduler-a", 30),
+        fixture
+            .repository
+            .claim_next_task(&fixture.scope, "scheduler-b", 30),
+    );
+    let first = first.unwrap().expect("first scheduler should claim a Task");
+    let second = second
+        .unwrap()
+        .expect("second scheduler should claim another Task");
+    assert_ne!(first.task().id(), second.task().id());
+    assert_eq!(first.object_id(), fixture.object_id);
+    assert_eq!(second.object_id(), fixture.object_id);
     fixture.pool.close().await;
 }

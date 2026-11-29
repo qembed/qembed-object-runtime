@@ -136,6 +136,7 @@ pub mod scope;
 pub mod snapshot;
 pub mod snapshot_tools;
 pub mod task;
+pub mod task_lease;
 pub mod tool_binding;
 pub mod tool_execution;
 pub mod tool_execution_lease;
