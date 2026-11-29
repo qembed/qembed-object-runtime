@@ -649,13 +649,18 @@ SQLX_OFFLINE=true cargo check --workspace
   - Документация: [Task and Checkpoint domain contract](docs/TASK_CHECKPOINT_DOMAIN_CONTRACT.md). Это новое явно одобренное решение проекта от 2026-11-29, не восстановленное требование потерянной M0 v2.2.
   - DoD: Task/Checkpoint invariants описаны и проверяются в domain до persistence; CAS/tenant-scoped persistence и Task-level concurrency остаются RUST-094.
 
-- [ ] **RUST-094 (M)** Реализовать Task/Checkpoint repositories.
-  - Тесты: DB integration — create/update/read, tenant isolation, invalid transitions, rollback.
-  - DoD: repository сохраняет только допустимые transitions.
+- [x] **RUST-094 (M)** Реализовать Task/Checkpoint repositories.
+  - Реализация: Task rehydration из persisted projection; tenant-scoped TaskRepository для create/load, lifecycle CAS, append-only Invocation attachment, checkpoint cursor + immutable history в одной транзакции; PostgreSQL transition/cursor/history guards, deferred commit-time history check и RLS.
+  - Тесты: PostgreSQL integration — create/load, несколько Invocation у одного Task, duplicate/stale attach, valid/invalid transitions, checkpoint progression через Invocation boundary, unattached Invocation rejection, tenant isolation и rollback.
+  - DoD: допустимые transitions и checkpoint cursor enforced одновременно domain, repository CAS и PostgreSQL constraints.
+  - Evidence: Rust PR [#169](https://github.com/qembed/qembed-object-runtime/pull/169), CI run [#46179066928](https://github.com/qembed/qembed-object-runtime/actions/runs/46179066928) — success; canonical SQL PRs [#98](https://github.com/qembed/qembed-sql/pull/98) и [#100](https://github.com/qembed/qembed-sql/pull/100) merged.
 
-- [ ] **RUST-095 (M)** Реализовать scheduler/worker integration.
-  - Тесты: integration — scheduling, claim, lease expiry, competing workers.
-  - DoD: task продолжает работу только с последнего валидного checkpoint.
+- [x] **RUST-095 (M)** Реализовать scheduler/worker integration.
+  - Реализация: TaskLeaseStore + TaskWorker; tenant-scoped claim_next_task выбирает задачи через PostgreSQL FOR UPDATE SKIP LOCKED; claim по ID также поддержан. Pending/Waiting переходят в Running; Running reclaim возможен только после истечения lease. Reclaim увеличивает fencing token. Heartbeat и checkpoint commit требуют совпадения Task ID, Object, tenant Scope, owner, live lease, fencing token и expected version.
+  - Resume contract: worker получает последний immutable Checkpoint и next step index; успешная checkpoint-запись обновляет локальный cursor. Task lease/fencing не заменяет независимый Invocation lease/fencing.
+  - Тесты: PostgreSQL integration — конкурентные scheduler claims на разные Task, блокировка второго claim при live lease, expiry/reclaim, увеличение fencing token, stale owner не может heartbeat/commit, новый owner продолжает со следующего checkpoint.
+  - DoD: scheduler/worker получает Task только при эксклюзивном lease и продолжает с последнего валидного checkpoint; actual step-level crash recovery и повторный запуск подтверждённых шагов остаются RUST-096.
+  - Evidence: Rust PR [#170](https://github.com/qembed/qembed-object-runtime/pull/170), CI run [#46267169093](https://github.com/qembed/qembed-object-runtime/actions/runs/46267169093) — success (458/458 nextest cases passed; Tool Enablement Gate green).
 
 - [ ] **RUST-096 (M)** Реализовать idempotent resume и crash recovery.
   - Тесты: failure injection между шагами; repeated resume; no duplicate completed step.
