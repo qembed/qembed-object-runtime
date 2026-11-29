@@ -6,6 +6,7 @@ use std::str::FromStr;
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
 use qembed_domain::scope::Scope;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
+use qembed_domain::task_lease::{TaskLeaseClaim, TaskLeaseStore};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 
@@ -270,6 +271,145 @@ impl TaskRepository {
         transaction.commit().await?;
         Ok(checkpoints)
     }
+}
+
+impl TaskLeaseStore for TaskRepository {
+    type Error = TaskRepositoryError;
+
+    async fn claim_task(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task_id: TaskId,
+        owner: &str,
+        lease_seconds: u32,
+    ) -> Result<Option<TaskLeaseClaim>, Self::Error> {
+        validate_task_lease_request(owner, lease_seconds)?;
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let claimed = sqlx::query(
+            "UPDATE object_tasks SET status=CASE WHEN status IN ('Pending','Waiting') THEN 'Running' ELSE status END, version=CASE WHEN status IN ('Pending','Waiting') THEN version+1 ELSE version END, lease_owner=$4, lease_until=now()+make_interval(secs => $5::double precision), fencing_token=CASE WHEN lease_owner IS NULL THEN fencing_token ELSE fencing_token+1 END WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status IN ('Pending','Running','Waiting') AND ((lease_owner IS NULL AND lease_until IS NULL) OR lease_until < now()) AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$1::uuid AND ti.object_id=$2::uuid AND ti.task_id=$3::uuid) RETURNING fencing_token"
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(owner)
+        .bind(f64::from(lease_seconds))
+        .fetch_optional(transaction.connection())
+        .await?;
+        let Some(claimed) = claimed else {
+            transaction.rollback().await?;
+            return Ok(None);
+        };
+        let fencing_token = u64::try_from(claimed.try_get::<i64, _>("fencing_token")?)
+            .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task fencing token"))?;
+        let task = load_task_in_transaction(
+            transaction.connection(), scope.tenant_id(), object_id, task_id,
+        ).await?.ok_or(TaskRepositoryError::InvalidPersistedValue("claimed Task"))?;
+        let checkpoint_row = sqlx::query(
+            "SELECT invocation_id::text, sequence, step_index, state FROM task_checkpoints WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid ORDER BY sequence DESC LIMIT 1"
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .fetch_optional(transaction.connection())
+        .await?;
+        let checkpoint = checkpoint_row.map(|row| {
+            let invocation_id = parse_id::<InvocationId>(
+                &row.try_get::<String, _>("invocation_id")?, "checkpoint invocation_id"
+            )?;
+            let sequence = u64::try_from(row.try_get::<i64, _>("sequence")?)
+                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint sequence"))?;
+            let step_index = u32::try_from(row.try_get::<i32, _>("step_index")?)
+                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint step_index"))?;
+            let state: Value = row.try_get("state")?;
+            Ok::<_, TaskRepositoryError>(Checkpoint::new(task_id, invocation_id, sequence, step_index, state))
+        }).transpose()?;
+        transaction.commit().await?;
+        Ok(Some(TaskLeaseClaim::new(task, checkpoint, fencing_token)))
+    }
+
+    async fn heartbeat_task(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task_id: TaskId,
+        owner: &str,
+        fencing_token: u64,
+        lease_seconds: u32,
+    ) -> Result<bool, Self::Error> {
+        validate_task_lease_request(owner, lease_seconds)?;
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let result = sqlx::query(
+            "UPDATE object_tasks SET lease_until=now()+make_interval(secs => $1::double precision) WHERE tenant_id=$2::uuid AND object_id=$3::uuid AND id=$4::uuid AND lease_owner=$5 AND lease_until > now() AND fencing_token=$6 AND status='Running'"
+        )
+        .bind(f64::from(lease_seconds))
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(owner)
+        .bind(to_i64(fencing_token, "Task fencing token")?)
+        .execute(transaction.connection())
+        .await?;
+        transaction.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn record_checkpoint_owned(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        owner: &str,
+        fencing_token: u64,
+        expected_version: u64,
+        checkpoint: &Checkpoint,
+    ) -> Result<bool, Self::Error> {
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let sequence = to_i64(checkpoint.sequence(), "checkpoint sequence")?;
+        let step_index = i32::try_from(checkpoint.step_index()).map_err(|_| {
+            TaskRepositoryError::InvalidRequestedState("checkpoint step index exceeds PostgreSQL INTEGER")
+        })?;
+        let state = checkpoint.state().clone();
+        let updated = sqlx::query(
+            "UPDATE object_tasks SET version=version+1, last_checkpoint_sequence=$1, last_step_index=$2, checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND lease_owner=$8 AND lease_until > now() AND fencing_token=$9 AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$10::uuid)"
+        )
+        .bind(sequence)
+        .bind(step_index)
+        .bind(state.clone())
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(checkpoint.task_id().to_string())
+        .bind(to_i64(expected_version, "expected Task version")?)
+        .bind(owner)
+        .bind(to_i64(fencing_token, "Task fencing token")?)
+        .bind(checkpoint.invocation_id().to_string())
+        .execute(transaction.connection())
+        .await?;
+        if updated.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO task_checkpoints (tenant_id, object_id, task_id, invocation_id, sequence, step_index, state) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7)"
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(checkpoint.task_id().to_string())
+        .bind(checkpoint.invocation_id().to_string())
+        .bind(sequence)
+        .bind(step_index)
+        .bind(state)
+        .execute(transaction.connection())
+        .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+}
+
+fn validate_task_lease_request(owner: &str, lease_seconds: u32) -> Result<(), TaskRepositoryError> {
+    if owner.trim().is_empty() || owner.len() > 128 || !(3..=3600).contains(&lease_seconds) {
+        return Err(TaskRepositoryError::InvalidRequestedState("invalid Task lease owner or duration"));
+    }
+    Ok(())
 }
 
 async fn load_task_in_transaction(
