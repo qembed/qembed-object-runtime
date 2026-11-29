@@ -3,8 +3,7 @@
 use std::{error::Error, fmt, future::Future};
 
 use qembed_domain::{
-    ids::{InvocationId, ObjectId, TaskId},
-    invocation::FencingToken,
+    ids::{ObjectId, TaskId},
     scope::Scope,
     task::{Checkpoint, TaskError},
     task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
