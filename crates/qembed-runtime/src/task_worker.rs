@@ -6,7 +6,7 @@ use qembed_domain::{
     ids::{ObjectId, TaskId},
     scope::Scope,
     task::{Checkpoint, TaskError},
-    task_lease::{TaskLeaseClaim, TaskLeaseStore},
+    task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,12 +184,14 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             .store
             .record_checkpoint_owned(
                 scope,
-                scheduled.object_id(),
-                scheduled.task().id(),
-                &self.config.worker_id,
-                scheduled.fencing_token(),
-                scheduled.task().version(),
-                checkpoint,
+                TaskCheckpointWrite::new(
+                    scheduled.object_id(),
+                    scheduled.task().id(),
+                    &self.config.worker_id,
+                    scheduled.fencing_token(),
+                    scheduled.task().version(),
+                    checkpoint,
+                ),
             )
             .await
             .map_err(TaskWorkerError::Store)?;
