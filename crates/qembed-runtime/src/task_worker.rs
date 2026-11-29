@@ -141,11 +141,7 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         scope: &Scope,
     ) -> Result<Option<ScheduledTask>, TaskWorkerError<S::Error>> {
         self.store
-            .claim_next_task(
-                scope,
-                &self.config.worker_id,
-                self.config.lease_seconds,
-            )
+            .claim_next_task(scope, &self.config.worker_id, self.config.lease_seconds)
             .await
             .map(|claim| claim.map(|claim| ScheduledTask { claim }))
             .map_err(TaskWorkerError::Store)
