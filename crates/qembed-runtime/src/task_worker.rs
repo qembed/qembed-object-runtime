@@ -354,3 +354,161 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         Ok(recorded)
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qembed_domain::{
+        ids::{InvocationId, TenantId},
+        invocation::FencingToken,
+        task::Task,
+        task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
+        task_step::{
+            InvocationLeaseProof, TaskStepCompletion, TaskStepStart, TaskStepStartRequest,
+            TaskStepStore,
+        },
+        test_support::scope_for_tenant,
+    };
+    use std::{future::Future, io};
+
+    struct AlreadyCompletedStore {
+        claim: TaskLeaseClaim,
+        checkpoint: Checkpoint,
+        result: Value,
+    }
+
+    impl TaskLeaseStore for AlreadyCompletedStore {
+        type Error = io::Error;
+
+        fn claim_task(
+            &self,
+            _scope: &Scope,
+            _object_id: ObjectId,
+            _task_id: TaskId,
+            _owner: &str,
+            _lease_seconds: u32,
+        ) -> impl Future<Output = Result<Option<TaskLeaseClaim>, Self::Error>> + Send {
+            let claim = self.claim.clone();
+            async move { Ok(Some(claim)) }
+        }
+
+        fn claim_next_task(
+            &self,
+            _scope: &Scope,
+            _owner: &str,
+            _lease_seconds: u32,
+        ) -> impl Future<Output = Result<Option<TaskLeaseClaim>, Self::Error>> + Send {
+            async { Ok(None) }
+        }
+
+        fn heartbeat_task(
+            &self,
+            _scope: &Scope,
+            _object_id: ObjectId,
+            _task_id: TaskId,
+            _owner: &str,
+            _fencing_token: u64,
+            _lease_seconds: u32,
+        ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+            async { Ok(true) }
+        }
+
+        fn record_checkpoint_owned(
+            &self,
+            _scope: &Scope,
+            _write: TaskCheckpointWrite<'_>,
+        ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+            async { Ok(true) }
+        }
+    }
+
+    impl TaskStepStore for AlreadyCompletedStore {
+        type Error = io::Error;
+
+        fn begin_step(
+            &self,
+            _scope: &Scope,
+            _request: TaskStepStartRequest,
+        ) -> impl Future<Output = Result<TaskStepStart, Self::Error>> + Send {
+            let checkpoint = self.checkpoint.clone();
+            let result = self.result.clone();
+            async move {
+                Ok(TaskStepStart::AlreadyCompleted {
+                    checkpoint,
+                    result,
+                })
+            }
+        }
+
+        fn complete_step(
+            &self,
+            _scope: &Scope,
+            _completion: TaskStepCompletion,
+        ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+            async { Ok(true) }
+        }
+    }
+
+    #[tokio::test]
+    async fn already_completed_step_never_invokes_the_handler() {
+        let tenant_id = TenantId::new();
+        let object_id = ObjectId::new();
+        let task_id = TaskId::new();
+        let invocation_id = InvocationId::new();
+        let checkpoint = Checkpoint::new(
+            task_id,
+            invocation_id,
+            1,
+            0,
+            serde_json::json!({"checkpoint": "persisted"}),
+        );
+        let result = serde_json::json!({"result": "persisted"});
+        let store = AlreadyCompletedStore {
+            claim: TaskLeaseClaim::new(
+                object_id,
+                Task::new(task_id, tenant_id),
+                None,
+                7,
+            ),
+            checkpoint: checkpoint.clone(),
+            result: result.clone(),
+        };
+        let worker = TaskWorker::new(
+            store,
+            TaskWorkerConfig::new("already-completed-worker", 30).unwrap(),
+        );
+        let scope = scope_for_tenant(tenant_id);
+        let mut scheduled = worker
+            .claim(&scope, object_id, task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let invocation_lease =
+            InvocationLeaseProof::new(invocation_id, "invocation-worker", FencingToken::from_value(3));
+        let mut handler_called = false;
+
+        let outcome = worker
+            .execute_step(
+                &scope,
+                &mut scheduled,
+                invocation_lease,
+                [0x71_u8; 32],
+                |_key| {
+                    handler_called = true;
+                    async {
+                        Ok::<Value, io::Error>(serde_json::json!({"unexpected": true}))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(!handler_called);
+        assert_eq!(
+            outcome,
+            TaskStepOutcome::AlreadyCompleted { checkpoint, result }
+        );
+        assert_eq!(scheduled.next_step_index(), Some(0));
+    }
+}
