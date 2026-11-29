@@ -6,7 +6,7 @@ use std::str::FromStr;
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
 use qembed_domain::scope::Scope;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
-use qembed_domain::task_lease::{TaskLeaseClaim, TaskLeaseStore};
+use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 
@@ -454,13 +454,16 @@ impl TaskLeaseStore for TaskRepository {
     async fn record_checkpoint_owned(
         &self,
         scope: &Scope,
-        object_id: ObjectId,
-        task_id: TaskId,
-        owner: &str,
-        fencing_token: u64,
-        expected_version: u64,
-        checkpoint: &Checkpoint,
+        write: TaskCheckpointWrite<'_>,
     ) -> Result<bool, Self::Error> {
+        let TaskCheckpointWrite {
+            object_id,
+            task_id,
+            owner,
+            fencing_token,
+            expected_version,
+            checkpoint,
+        } = write;
         if checkpoint.task_id() != task_id {
             return Err(TaskRepositoryError::InvalidRequestedState(
                 "checkpoint Task ID differs from the claimed Task",
