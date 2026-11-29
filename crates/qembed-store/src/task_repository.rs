@@ -342,7 +342,12 @@ impl TaskLeaseStore for TaskRepository {
             })
             .transpose()?;
         transaction.commit().await?;
-        Ok(Some(TaskLeaseClaim::new(object_id, task, checkpoint, fencing_token)))
+        Ok(Some(TaskLeaseClaim::new(
+            object_id,
+            task,
+            checkpoint,
+            fencing_token,
+        )))
     }
 
     async fn claim_next_task(
@@ -369,10 +374,7 @@ impl TaskLeaseStore for TaskRepository {
             &claimed.try_get::<String, _>("object_id")?,
             "Task object_id",
         )?;
-        let task_id = parse_id::<TaskId>(
-            &claimed.try_get::<String, _>("task_id")?,
-            "Task id",
-        )?;
+        let task_id = parse_id::<TaskId>(&claimed.try_get::<String, _>("task_id")?, "Task id")?;
         let fencing_token = u64::try_from(claimed.try_get::<i64, _>("fencing_token")?)
             .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task fencing token"))?;
         let task = load_task_in_transaction(
@@ -502,10 +504,7 @@ impl TaskLeaseStore for TaskRepository {
     }
 }
 
-fn validate_task_lease_request(
-    owner: &str,
-    lease_seconds: u32,
-) -> Result<(), TaskRepositoryError> {
+fn validate_task_lease_request(owner: &str, lease_seconds: u32) -> Result<(), TaskRepositoryError> {
     if owner.trim().is_empty() || owner.len() > 128 || !(3..=3600).contains(&lease_seconds) {
         return Err(TaskRepositoryError::InvalidRequestedState(
             "invalid Task lease owner or duration",
