@@ -150,18 +150,16 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
     pub async fn heartbeat(
         &self,
         scope: &Scope,
-        object_id: ObjectId,
-        task_id: TaskId,
-        fencing_token: u64,
+        scheduled: &ScheduledTask,
     ) -> Result<(), TaskWorkerError<S::Error>> {
         let live = self
             .store
             .heartbeat_task(
                 scope,
-                object_id,
-                task_id,
+                scheduled.object_id(),
+                scheduled.task().id(),
                 &self.config.worker_id,
-                fencing_token,
+                scheduled.fencing_token(),
                 self.config.lease_seconds,
             )
             .await
@@ -176,7 +174,6 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
     pub async fn record_checkpoint(
         &self,
         scope: &Scope,
-        object_id: ObjectId,
         scheduled: &mut ScheduledTask,
         checkpoint: &Checkpoint,
     ) -> Result<bool, TaskWorkerError<S::Error>> {
@@ -184,7 +181,8 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             .store
             .record_checkpoint_owned(
                 scope,
-                object_id,
+                scheduled.object_id(),
+                scheduled.task().id(),
                 &self.config.worker_id,
                 scheduled.fencing_token(),
                 scheduled.task().version(),
