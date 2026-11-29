@@ -481,7 +481,7 @@ impl TaskLeaseStore for TaskRepository {
         })?;
         let state = checkpoint.state().clone();
         let updated = sqlx::query(
-            "UPDATE object_tasks SET version=version+1, last_checkpoint_sequence=$1, last_step_index=$2, checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND lease_owner=$8 AND lease_until > now() AND fencing_token=$9 AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$10::uuid)"
+            "UPDATE object_tasks SET version=version+1, last_checkpoint_sequence=$1, last_step_index=$2, checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND lease_owner=$8 AND lease_until > now() AND fencing_token=$9 AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$10::uuid) AND EXISTS (SELECT 1 FROM object_invocations oi WHERE oi.tenant_id=$4::uuid AND oi.object_id=$5::uuid AND oi.id=$10::uuid AND oi.lease_owner=$11 AND oi.lease_until > now() AND oi.fencing_token=$12 AND oi.status NOT IN ('Completed','CompletedDegraded','Failed','Cancelled'))"
         )
         .bind(sequence)
         .bind(step_index)
@@ -537,7 +537,7 @@ impl TaskStepStore for TaskRepository {
 
         let mut transaction = self.context.begin_principal(scope).await?;
         let task = sqlx::query(
-            "SELECT last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status='Running' AND version=$4 AND lease_owner=$5 AND lease_until > now() AND fencing_token=$6 AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$1::uuid AND ti.object_id=$2::uuid AND ti.task_id=$3::uuid AND ti.invocation_id=$7::uuid) FOR UPDATE",
+            "SELECT last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status='Running' AND version=$4 AND lease_owner=$5 AND lease_until > now() AND fencing_token=$6 AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$1::uuid AND ti.object_id=$2::uuid AND ti.task_id=$3::uuid AND ti.invocation_id=$7::uuid) AND EXISTS (SELECT 1 FROM object_invocations oi WHERE oi.tenant_id=$1::uuid AND oi.object_id=$2::uuid AND oi.id=$7::uuid AND oi.lease_owner=$8 AND oi.lease_until > now() AND oi.fencing_token=$9 AND oi.status NOT IN ('Completed','CompletedDegraded','Failed','Cancelled')) FOR UPDATE",
         )
         .bind(scope.tenant_id().to_string())
         .bind(lease.object_id.to_string())
@@ -546,6 +546,8 @@ impl TaskStepStore for TaskRepository {
         .bind(&lease.owner)
         .bind(to_i64(lease.fencing_token, "Task fencing token")?)
         .bind(lease.invocation_id.to_string())
+        .bind(&lease.invocation_owner)
+        .bind(to_i64(lease.invocation_fencing_token.value(), "Invocation fencing token")?)
         .fetch_optional(transaction.connection())
         .await?
         .ok_or(TaskRepositoryError::StepIdentityMismatch)?;
@@ -681,6 +683,8 @@ impl TaskStepStore for TaskRepository {
         .bind(&lease.owner)
         .bind(to_i64(lease.fencing_token, "Task fencing token")?)
         .bind(lease.invocation_id.to_string())
+        .bind(&lease.invocation_owner)
+        .bind(to_i64(lease.invocation_fencing_token.value(), "Invocation fencing token")?)
         .execute(transaction.connection())
         .await?;
         if advanced.rows_affected() != 1 {
