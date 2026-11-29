@@ -4,6 +4,7 @@ use std::{error::Error, fmt, future::Future};
 
 use qembed_domain::{
     ids::{InvocationId, ObjectId, TaskId},
+    invocation::FencingToken,
     scope::Scope,
     task::{Checkpoint, TaskError},
     task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
@@ -203,6 +204,7 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
 
     /// Runs the next Task step with a stable Task/step idempotency key.
     ///
+    /// Both Task and Invocation leases are checked before step execution and again at completion.
     /// The handler is called outside database transactions. If the process
     /// crashes after the handler's side effect but before checkpoint commit,
     /// the next worker receives the same key and input hash. The handler MUST
@@ -214,6 +216,8 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         scope: &Scope,
         scheduled: &mut ScheduledTask,
         invocation_id: InvocationId,
+        invocation_owner: &str,
+        invocation_fencing_token: FencingToken,
         input_hash: [u8; 32],
         handler: Handler,
     ) -> Result<TaskStepOutcome, TaskStepWorkerError<S::Error, HandlerError>>
@@ -231,6 +235,8 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             scheduled.object_id(),
             scheduled.task().id(),
             invocation_id,
+            invocation_owner,
+            invocation_fencing_token,
             self.config.worker_id.clone(),
             scheduled.fencing_token(),
             scheduled.task().version(),
