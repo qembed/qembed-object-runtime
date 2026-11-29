@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::{
     ids::{InvocationId, ObjectId, TaskId},
+    invocation::FencingToken,
     scope::Scope,
     task::Checkpoint,
 };
@@ -56,6 +57,8 @@ pub struct TaskStepLease {
     pub object_id: ObjectId,
     pub task_id: TaskId,
     pub invocation_id: InvocationId,
+    pub invocation_owner: String,
+    pub invocation_fencing_token: FencingToken,
     pub owner: String,
     pub fencing_token: u64,
     pub expected_version: u64,
@@ -67,6 +70,8 @@ impl TaskStepLease {
         object_id: ObjectId,
         task_id: TaskId,
         invocation_id: InvocationId,
+        invocation_owner: impl Into<String>,
+        invocation_fencing_token: FencingToken,
         owner: impl Into<String>,
         fencing_token: u64,
         expected_version: u64,
@@ -75,6 +80,8 @@ impl TaskStepLease {
             object_id,
             task_id,
             invocation_id,
+            invocation_owner: invocation_owner.into(),
+            invocation_fencing_token,
             owner: owner.into(),
             fencing_token,
             expected_version,
