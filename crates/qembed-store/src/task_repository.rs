@@ -6,7 +6,7 @@ use std::str::FromStr;
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
 use qembed_domain::scope::Scope;
 use qembed_domain::task_step::{
-    TaskStepCompletion, TaskStepIdentity, TaskStepStart, TaskStepStartRequest, TaskStepStore,
+    TaskStepCompletion, TaskStepStart, TaskStepStartRequest, TaskStepStore,
 };
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
@@ -592,7 +592,7 @@ impl TaskStepStore for TaskRepository {
         let stored_key: String = row.try_get("idempotency_key")?;
         let stored_hash: Vec<u8> = row.try_get("input_hash")?;
         if stored_key != identity.idempotency_key()
-            || stored_hash.as_slice() != request.input_hash
+            || stored_hash.as_slice() != request.input_hash.as_slice()
         {
             return Err(TaskRepositoryError::StepInputMismatch);
         }
