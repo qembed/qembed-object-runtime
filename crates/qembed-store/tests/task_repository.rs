@@ -4,8 +4,6 @@ use qembed_domain::ids::{
     CallerId, InvocationId, ObjectId, ObjectVersionId, SnapshotId, TaskId, TenantId, TraceId,
 };
 use qembed_domain::invocation_lease::InvocationLeaseStore;
-use qembed_domain::task_step::InvocationLeaseProof;
-use qembed_runtime::task_worker::{TaskStepOutcome, TaskStepWorkerError, TaskWorker, TaskWorkerConfig};
 use qembed_domain::object::Object;
 use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
@@ -13,10 +11,13 @@ use qembed_domain::snapshot::SnapshotBuilder;
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use qembed_domain::task_step::{
-    TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest,
-    TaskStepStore,
+    InvocationLeaseProof, TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart,
+    TaskStepStartRequest, TaskStepStore,
 };
 use qembed_domain::test_support::scope_for_tenant;
+use qembed_runtime::task_worker::{
+    TaskStepOutcome, TaskStepWorkerError, TaskWorker, TaskWorkerConfig,
+};
 use qembed_store::invocation_worker::PgExecutionStore;
 use qembed_store::object_repository::ObjectRepository;
 use qembed_store::run_migrations;
@@ -1103,7 +1104,6 @@ async fn m4_acceptance_competing_workers_claim_one_task_exclusively() {
     competing_pool.close().await;
 }
 
-
 async fn create_worker_task(fixture: &Fixture, task_id: TaskId) {
     fixture
         .repository
@@ -1346,10 +1346,7 @@ async fn task_worker_resume_does_not_reinvoke_a_completed_step() {
     fixture.pool.close().await;
 }
 
-async fn assert_task_worker_lease_loss(
-    expire_task_lease: bool,
-    expire_invocation_lease: bool,
-) {
+async fn assert_task_worker_lease_loss(expire_task_lease: bool, expire_invocation_lease: bool) {
     let fixture = setup().await;
     let task_id = TaskId::new();
     create_worker_task(&fixture, task_id).await;
@@ -1419,12 +1416,14 @@ async fn assert_task_worker_lease_loss(
         .unwrap()
         .unwrap();
     assert_eq!(persisted.last_step_index(), None);
-    assert!(fixture
-        .repository
-        .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        fixture
+            .repository
+            .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let ledger_status: String = sqlx::query_scalar(
         "SELECT status FROM task_step_executions WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=0",
     )
@@ -1449,7 +1448,8 @@ async fn task_worker_execute_step_does_not_advance_after_invocation_lease_loss()
 }
 
 #[tokio::test]
-async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_on_database_failure() {
+async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_on_database_failure()
+{
     let fixture = setup().await;
     let task_id = TaskId::new();
     create_worker_task(&fixture, task_id).await;
@@ -1545,7 +1545,11 @@ async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_o
         )
         .await
         .expect_err("test trigger must abort complete_step after the cursor UPDATE");
-    assert!(error.to_string().contains("RUST-099 injected checkpoint insert failure"));
+    assert!(
+        error
+            .to_string()
+            .contains("RUST-099 injected checkpoint insert failure")
+    );
 
     sqlx::query("DROP TRIGGER rust099_reject_checkpoint_insert ON task_checkpoints")
         .execute(&fixture.pool)
