@@ -5,7 +5,9 @@ use std::str::FromStr;
 
 use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
 use qembed_domain::scope::Scope;
-use qembed_domain::task_step::{TaskStepCompletion, TaskStepIdentity, TaskStepStart, TaskStepStartRequest, TaskStepStore};
+use qembed_domain::task_step::{
+    TaskStepCompletion, TaskStepIdentity, TaskStepStart, TaskStepStartRequest, TaskStepStore,
+};
 use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
 use qembed_domain::task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore};
 use serde_json::Value;
@@ -528,7 +530,9 @@ impl TaskStepStore for TaskRepository {
             return Err(TaskRepositoryError::StepIdentityMismatch);
         }
         if lease.owner.trim().is_empty() || lease.owner.len() > 128 {
-            return Err(TaskRepositoryError::InvalidRequestedState("invalid Task step lease owner"));
+            return Err(TaskRepositoryError::InvalidRequestedState(
+                "invalid Task step lease owner",
+            ));
         }
 
         let mut transaction = self.context.begin_principal(scope).await?;
@@ -546,12 +550,16 @@ impl TaskStepStore for TaskRepository {
         .await?
         .ok_or(TaskRepositoryError::StepIdentityMismatch)?;
 
-        let last_step = task.try_get::<Option<i32>, _>("last_step_index")?
+        let last_step = task
+            .try_get::<Option<i32>, _>("last_step_index")?
             .map(u32::try_from)
             .transpose()
             .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task step cursor"))?;
-        let next_step = last_step.map_or(Some(0), |step| step.checked_add(1))
-            .ok_or(TaskRepositoryError::InvalidPersistedValue("Task step cursor"))?;
+        let next_step = last_step
+            .map_or(Some(0), |step| step.checked_add(1))
+            .ok_or(TaskRepositoryError::InvalidPersistedValue(
+                "Task step cursor",
+            ))?;
         if identity.step_index() > next_step {
             return Err(TaskRepositoryError::StepIdentityMismatch);
         }
@@ -583,7 +591,9 @@ impl TaskStepStore for TaskRepository {
 
         let stored_key: String = row.try_get("idempotency_key")?;
         let stored_hash: Vec<u8> = row.try_get("input_hash")?;
-        if stored_key != identity.idempotency_key() || stored_hash.as_slice() != request.input_hash {
+        if stored_key != identity.idempotency_key()
+            || stored_hash.as_slice() != request.input_hash
+        {
             return Err(TaskRepositoryError::StepInputMismatch);
         }
 
@@ -609,11 +619,19 @@ impl TaskStepStore for TaskRepository {
             let state: Value = checkpoint_row.try_get("state")?;
             let result: Value = row.try_get("result")?;
             TaskStepStart::AlreadyCompleted {
-                checkpoint: Checkpoint::new(lease.task_id, invocation_id, sequence, step_index, state),
+                checkpoint: Checkpoint::new(
+                    lease.task_id,
+                    invocation_id,
+                    sequence,
+                    step_index,
+                    state,
+                ),
                 result,
             }
         } else if status == "Started" && identity.step_index() == next_step {
-            TaskStepStart::Execute { idempotency_key: stored_key }
+            TaskStepStart::Execute {
+                idempotency_key: stored_key,
+            }
         } else {
             return Err(TaskRepositoryError::StepIdentityMismatch);
         };
@@ -642,8 +660,11 @@ impl TaskStepStore for TaskRepository {
         }
 
         let sequence = to_i64(completion.checkpoint.sequence(), "checkpoint sequence")?;
-        let step_index = i32::try_from(identity.step_index())
-            .map_err(|_| TaskRepositoryError::InvalidRequestedState("Task step index exceeds PostgreSQL INTEGER"))?;
+        let step_index = i32::try_from(identity.step_index()).map_err(|_| {
+            TaskRepositoryError::InvalidRequestedState(
+                "Task step index exceeds PostgreSQL INTEGER",
+            )
+        })?;
         let state = completion.checkpoint.state().clone();
         let mut transaction = self.context.begin_principal(scope).await?;
 
@@ -852,8 +873,12 @@ impl fmt::Display for TaskRepositoryError {
             Self::InvalidPersistedValue(field) => {
                 write!(formatter, "persisted Task has invalid {field}")
             }
-            Self::StepInputMismatch => formatter.write_str("Task step retry input differs from the original request"),
-            Self::StepIdentityMismatch => formatter.write_str("Task step identity does not match the durable Task cursor"),
+            Self::StepInputMismatch => {
+                formatter.write_str("Task step retry input differs from the original request")
+            }
+            Self::StepIdentityMismatch => {
+                formatter.write_str("Task step identity does not match the durable Task cursor")
+            }
             Self::InvalidRequestedState(reason) => {
                 write!(formatter, "invalid Task write request: {reason}")
             }
