@@ -1,9 +1,9 @@
 mod common;
 
-use qembed_domain::invocation_lease::InvocationLeaseStore;
 use qembed_domain::ids::{
     CallerId, InvocationId, ObjectId, ObjectVersionId, SnapshotId, TaskId, TenantId, TraceId,
 };
+use qembed_domain::invocation_lease::InvocationLeaseStore;
 use qembed_domain::object::Object;
 use qembed_domain::object_version::ObjectVersion;
 use qembed_domain::scope::Scope;
@@ -659,7 +659,12 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
         .expect("first worker claims Task");
     let first_invocation_claim = fixture
         .execution_store
-        .claim_invocation(&fixture.scope, fixture.first_invocation, "invocation-worker-a", 30)
+        .claim_invocation(
+            &fixture.scope,
+            fixture.first_invocation,
+            "invocation-worker-a",
+            30,
+        )
         .await
         .unwrap()
         .expect("first Invocation lease should be claimed");
@@ -733,7 +738,12 @@ async fn task_step_ledger_retries_started_work_with_same_key_and_skips_completed
     assert!(reclaimed.fencing_token() > first_claim.fencing_token());
     let second_invocation_claim = fixture
         .execution_store
-        .claim_invocation(&fixture.scope, fixture.second_invocation, "invocation-worker-b", 30)
+        .claim_invocation(
+            &fixture.scope,
+            fixture.second_invocation,
+            "invocation-worker-b",
+            30,
+        )
         .await
         .unwrap()
         .expect("second Invocation lease should be claimed");
