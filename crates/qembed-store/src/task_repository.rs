@@ -514,6 +514,193 @@ impl TaskLeaseStore for TaskRepository {
     }
 }
 
+impl TaskStepStore for TaskRepository {
+    type Error = TaskRepositoryError;
+
+    async fn begin_step(
+        &self,
+        scope: &Scope,
+        request: TaskStepStartRequest,
+    ) -> Result<TaskStepStart, Self::Error> {
+        let lease = &request.lease;
+        let identity = &request.identity;
+        if identity.task_id() != lease.task_id {
+            return Err(TaskRepositoryError::StepIdentityMismatch);
+        }
+        if lease.owner.trim().is_empty() || lease.owner.len() > 128 {
+            return Err(TaskRepositoryError::InvalidRequestedState("invalid Task step lease owner"));
+        }
+
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let task = sqlx::query(
+            "SELECT last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status='Running' AND version=$4 AND lease_owner=$5 AND lease_until > now() AND fencing_token=$6 FOR UPDATE",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(lease.object_id.to_string())
+        .bind(lease.task_id.to_string())
+        .bind(to_i64(lease.expected_version, "expected Task version")?)
+        .bind(&lease.owner)
+        .bind(to_i64(lease.fencing_token, "Task fencing token")?)
+        .fetch_optional(transaction.connection())
+        .await?
+        .ok_or(TaskRepositoryError::StepIdentityMismatch)?;
+
+        let last_step = task.try_get::<Option<i32>, _>("last_step_index")?
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task step cursor"))?;
+        let next_step = last_step.map_or(Some(0), |step| step.checked_add(1))
+            .ok_or(TaskRepositoryError::InvalidPersistedValue("Task step cursor"))?;
+        if identity.step_index() > next_step {
+            return Err(TaskRepositoryError::StepIdentityMismatch);
+        }
+
+        if identity.step_index() == next_step {
+            sqlx::query(
+                "INSERT INTO task_step_executions (tenant_id,object_id,task_id,step_index,idempotency_key,input_hash,status) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,'Started') ON CONFLICT (tenant_id,object_id,task_id,step_index) DO NOTHING",
+            )
+            .bind(scope.tenant_id().to_string())
+            .bind(lease.object_id.to_string())
+            .bind(lease.task_id.to_string())
+            .bind(i32::try_from(identity.step_index()).map_err(|_| TaskRepositoryError::InvalidRequestedState("Task step index exceeds PostgreSQL INTEGER"))?)
+            .bind(identity.idempotency_key())
+            .bind(request.input_hash.to_vec())
+            .execute(transaction.connection())
+            .await?;
+        }
+
+        let row = sqlx::query(
+            "SELECT idempotency_key,input_hash,status,result FROM task_step_executions WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=$4",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(lease.object_id.to_string())
+        .bind(lease.task_id.to_string())
+        .bind(i32::try_from(identity.step_index()).map_err(|_| TaskRepositoryError::InvalidRequestedState("Task step index exceeds PostgreSQL INTEGER"))?)
+        .fetch_optional(transaction.connection())
+        .await?
+        .ok_or(TaskRepositoryError::StepIdentityMismatch)?;
+
+        let stored_key: String = row.try_get("idempotency_key")?;
+        let stored_hash: Vec<u8> = row.try_get("input_hash")?;
+        if stored_key != identity.idempotency_key() || stored_hash.as_slice() != request.input_hash {
+            return Err(TaskRepositoryError::StepInputMismatch);
+        }
+
+        let status: String = row.try_get("status")?;
+        let outcome = if status == "Completed" {
+            let checkpoint_row = sqlx::query(
+                "SELECT invocation_id::text,sequence,step_index,state FROM task_checkpoints WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=$4",
+            )
+            .bind(scope.tenant_id().to_string())
+            .bind(lease.object_id.to_string())
+            .bind(lease.task_id.to_string())
+            .bind(i32::try_from(identity.step_index()).map_err(|_| TaskRepositoryError::InvalidRequestedState("Task step index exceeds PostgreSQL INTEGER"))?)
+            .fetch_one(transaction.connection())
+            .await?;
+            let invocation_id = parse_id::<InvocationId>(
+                &checkpoint_row.try_get::<String, _>("invocation_id")?,
+                "checkpoint invocation_id",
+            )?;
+            let sequence = u64::try_from(checkpoint_row.try_get::<i64, _>("sequence")?)
+                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint sequence"))?;
+            let step_index = u32::try_from(checkpoint_row.try_get::<i32, _>("step_index")?)
+                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint step index"))?;
+            let state: Value = checkpoint_row.try_get("state")?;
+            let result: Value = row.try_get("result")?;
+            TaskStepStart::AlreadyCompleted {
+                checkpoint: Checkpoint::new(lease.task_id, invocation_id, sequence, step_index, state),
+                result,
+            }
+        } else if status == "Started" && identity.step_index() == next_step {
+            TaskStepStart::Execute { idempotency_key: stored_key }
+        } else {
+            return Err(TaskRepositoryError::StepIdentityMismatch);
+        };
+
+        transaction.commit().await?;
+        Ok(outcome)
+    }
+
+    async fn complete_step(
+        &self,
+        scope: &Scope,
+        completion: TaskStepCompletion,
+    ) -> Result<bool, Self::Error> {
+        let lease = &completion.lease;
+        let identity = &completion.identity;
+        if identity.task_id() != lease.task_id
+            || completion.checkpoint.task_id() != lease.task_id
+            || completion.checkpoint.step_index() != identity.step_index()
+            || completion.checkpoint.sequence() != u64::from(identity.step_index()) + 1
+            || completion.checkpoint.invocation_id() != lease.invocation_id
+        {
+            return Err(TaskRepositoryError::StepIdentityMismatch);
+        }
+        if lease.owner.trim().is_empty() || lease.owner.len() > 128 {
+            return Err(TaskRepositoryError::InvalidRequestedState("invalid Task step lease owner"));
+        }
+
+        let sequence = to_i64(completion.checkpoint.sequence(), "checkpoint sequence")?;
+        let step_index = i32::try_from(identity.step_index())
+            .map_err(|_| TaskRepositoryError::InvalidRequestedState("Task step index exceeds PostgreSQL INTEGER"))?;
+        let state = completion.checkpoint.state().clone();
+        let mut transaction = self.context.begin_principal(scope).await?;
+
+        let advanced = sqlx::query(
+            "UPDATE object_tasks SET version=version+1,last_checkpoint_sequence=$1,last_step_index=$2,checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND lease_owner=$8 AND lease_until > now() AND fencing_token=$9 AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$10::uuid)",
+        )
+        .bind(sequence)
+        .bind(step_index)
+        .bind(state.clone())
+        .bind(scope.tenant_id().to_string())
+        .bind(lease.object_id.to_string())
+        .bind(lease.task_id.to_string())
+        .bind(to_i64(lease.expected_version, "expected Task version")?)
+        .bind(&lease.owner)
+        .bind(to_i64(lease.fencing_token, "Task fencing token")?)
+        .bind(lease.invocation_id.to_string())
+        .execute(transaction.connection())
+        .await?;
+        if advanced.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+
+        sqlx::query(
+            "INSERT INTO task_checkpoints (tenant_id,object_id,task_id,invocation_id,sequence,step_index,state) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7)",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(lease.object_id.to_string())
+        .bind(lease.task_id.to_string())
+        .bind(lease.invocation_id.to_string())
+        .bind(sequence)
+        .bind(step_index)
+        .bind(state)
+        .execute(transaction.connection())
+        .await?;
+
+        let completed = sqlx::query(
+            "UPDATE task_step_executions SET status='Completed',result=$1,completed_step_index=$2,completed_at=now() WHERE tenant_id=$3::uuid AND object_id=$4::uuid AND task_id=$5::uuid AND step_index=$2 AND idempotency_key=$6 AND input_hash=$7 AND status='Started'",
+        )
+        .bind(completion.result)
+        .bind(step_index)
+        .bind(scope.tenant_id().to_string())
+        .bind(lease.object_id.to_string())
+        .bind(lease.task_id.to_string())
+        .bind(identity.idempotency_key())
+        .bind(completion.input_hash.to_vec())
+        .execute(transaction.connection())
+        .await?;
+        if completed.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+
+        transaction.commit().await?;
+        Ok(true)
+    }
+}
+
 fn validate_task_lease_request(owner: &str, lease_seconds: u32) -> Result<(), TaskRepositoryError> {
     if owner.trim().is_empty() || owner.len() > 128 || !(3..=3600).contains(&lease_seconds) {
         return Err(TaskRepositoryError::InvalidRequestedState(
