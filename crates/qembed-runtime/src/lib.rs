@@ -13,3 +13,4 @@ pub mod object_publication;
 pub mod object_version_creation;
 pub mod outbox_relay;
 pub mod rate_limit;
+pub mod task_worker;
