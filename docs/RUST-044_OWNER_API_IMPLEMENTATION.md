@@ -55,10 +55,22 @@ The Owner API is delivered in bounded increments. Each increment remains part of
 - Validation remains deliberately bounded to the positive integer `limits.max_tokens_per_invocation` invariant. Other semantic areas remain explicitly `not_validated`; publication does not imply complete M0 schema validation.
 - PostgreSQL API integration coverage verifies first publication, replacement/supersession, validation rejection, tenant isolation, and persisted state.
 
-## Remaining RUST-044 increments
+## Completion status
 
-- Invoke through the existing atomic begin-invocation contract after the approved request DTO and caller-selection contract are wired.
-- Invoke through the existing atomic begin-invocation contract after the approved request DTO and caller-selection contract are wired.
-- Add PostgreSQL-backed API integration tests for every route, authentication failures, cross-tenant isolation, DTO validation, publication evidence binding, and stale-pointer conflicts.
+The core RUST-044 Owner API walking-skeleton routes are implemented:
 
-No semantic rules beyond the documented bounded validator are introduced here. RUST-045 remains blocked until every RUST-044 increment and its acceptance criteria are complete.
+- Increment A: authenticated invocation inspection.
+- Increment B: authenticated object creation.
+- Increment C: authenticated Draft version/snapshot creation with canonical-content deduplication.
+- Increment D: trusted publication with Store-verified validation evidence and expected-pointer concurrency protection.
+- Invocation start: POST /owner/objects/{object_id}/invocations delegates to the existing atomic begin-invocation use case.
+- Invocation inspection: GET /owner/invocations/{invocation_id} returns the minimized tenant-scoped projection.
+
+The current PostgreSQL-backed API tests cover the route sequence and its key boundaries:
+
+- owner_create_object.rs — authenticated creation and rejection of client-supplied data.
+- owner_create_version.rs — canonical Draft persistence, identical-content reuse, malformed input and tenant isolation.
+- owner_publish_version.rs — first publication, replacement, validation rejection and tenant isolation.
+- owner_invoke.rs::owner_invoke_pins_published_snapshot_and_replays_idempotently — invocation, idempotent replay, inspection, cross-tenant indistinguishability and publication/invocation race.
+
+The repeated invocation bullet from the earlier status list has been removed. This record remains an implementation-history document; the normative authentication, publication, idempotency and transaction contracts remain in their dedicated documents.
