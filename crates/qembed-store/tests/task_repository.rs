@@ -361,31 +361,78 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
     let fixture = setup().await;
     let task_id = TaskId::new();
     let task = Task::new(task_id, fixture.tenant_id);
-    fixture.repository.create_task(&fixture.scope, fixture.object_id, &task).await.unwrap();
-    assert!(fixture.repository.attach_invocation(
-        &fixture.scope, fixture.object_id, task_id, 0, fixture.first_invocation
-    ).await.unwrap());
-    assert!(fixture.repository.attach_invocation(
-        &fixture.scope, fixture.object_id, task_id, 1, fixture.second_invocation
-    ).await.unwrap());
+    fixture
+        .repository
+        .create_task(&fixture.scope, fixture.object_id, &task)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                1,
+                fixture.second_invocation
+            )
+            .await
+            .unwrap()
+    );
 
-    let first = fixture.repository.claim_task(
-        &fixture.scope, fixture.object_id, task_id, "worker-a", 30
-    ).await.unwrap().expect("first worker should claim Pending Task");
+    let first = fixture
+        .repository
+        .claim_task(&fixture.scope, fixture.object_id, task_id, "worker-a", 30)
+        .await
+        .unwrap()
+        .expect("first worker should claim Pending Task");
     assert_eq!(first.task().status(), TaskStatus::Running);
     assert_eq!(first.next_step_index(), 0);
 
     let first_checkpoint = Checkpoint::new(
-        task_id, fixture.first_invocation, 1, 0, serde_json::json!({"completed": 0})
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"completed": 0}),
     );
-    assert!(fixture.repository.record_checkpoint_owned(
-        &fixture.scope, fixture.object_id, "worker-a", first.fencing_token(),
-        first.task().version(), &first_checkpoint
-    ).await.unwrap());
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                fixture.object_id,
+                "worker-a",
+                first.fencing_token(),
+                first.task().version(),
+                &first_checkpoint
+            )
+            .await
+            .unwrap()
+    );
 
-    assert!(fixture.repository.claim_task(
-        &fixture.scope, fixture.object_id, task_id, "worker-b", 30
-    ).await.unwrap().is_none(), "a live Task lease excludes competing workers");
+    assert!(
+        fixture
+            .repository
+            .claim_task(&fixture.scope, fixture.object_id, task_id, "worker-b", 30)
+            .await
+            .unwrap()
+            .is_none(),
+        "a live Task lease excludes competing workers"
+    );
 
     sqlx::query(
         "UPDATE object_tasks SET lease_until=now()-interval '1 second' WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid"
@@ -397,32 +444,83 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
     .await
     .unwrap();
 
-    let reclaimed = fixture.repository.claim_task(
-        &fixture.scope, fixture.object_id, task_id, "worker-b", 30
-    ).await.unwrap().expect("expired Task lease should be reclaimable");
+    let reclaimed = fixture
+        .repository
+        .claim_task(&fixture.scope, fixture.object_id, task_id, "worker-b", 30)
+        .await
+        .unwrap()
+        .expect("expired Task lease should be reclaimable");
     assert_eq!(reclaimed.fencing_token(), first.fencing_token() + 1);
     assert_eq!(reclaimed.task().version(), first.task().version() + 1);
     assert_eq!(reclaimed.checkpoint(), Some(&first_checkpoint));
     assert_eq!(reclaimed.next_step_index(), 1);
 
-    assert!(!fixture.repository.heartbeat_task(
-        &fixture.scope, fixture.object_id, task_id, "worker-a", first.fencing_token(), 30
-    ).await.unwrap(), "the previous owner cannot revive an expired lease");
-
-    let stale_checkpoint = Checkpoint::new(
-        task_id, fixture.second_invocation, 2, 1, serde_json::json!({"completed": 1})
+    assert!(
+        !fixture
+            .repository
+            .heartbeat_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                "worker-a",
+                first.fencing_token(),
+                30
+            )
+            .await
+            .unwrap(),
+        "the previous owner cannot revive an expired lease"
     );
-    assert!(!fixture.repository.record_checkpoint_owned(
-        &fixture.scope, fixture.object_id, "worker-a", first.fencing_token(),
-        reclaimed.task().version(), &stale_checkpoint
-    ).await.unwrap(), "the stale fencing token cannot advance Task progress");
 
-    assert!(fixture.repository.record_checkpoint_owned(
-        &fixture.scope, fixture.object_id, "worker-b", reclaimed.fencing_token(),
-        reclaimed.task().version(), &stale_checkpoint
-    ).await.unwrap());
-    assert!(fixture.repository.heartbeat_task(
-        &fixture.scope, fixture.object_id, task_id, "worker-b", reclaimed.fencing_token(), 30
-    ).await.unwrap());
+    let next_checkpoint = Checkpoint::new(
+        task_id,
+        fixture.second_invocation,
+        2,
+        1,
+        serde_json::json!({"completed": 1}),
+    );
+    assert!(
+        !fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                fixture.object_id,
+                "worker-a",
+                first.fencing_token(),
+                reclaimed.task().version(),
+                &next_checkpoint
+            )
+            .await
+            .unwrap(),
+        "the stale fencing token cannot advance Task progress"
+    );
+
+    assert!(
+        fixture
+            .repository
+            .record_checkpoint_owned(
+                &fixture.scope,
+                fixture.object_id,
+                "worker-b",
+                reclaimed.fencing_token(),
+                reclaimed.task().version(),
+                &next_checkpoint
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .heartbeat_task(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                "worker-b",
+                reclaimed.fencing_token(),
+                30
+            )
+            .await
+            .unwrap()
+    );
     fixture.pool.close().await;
 }
