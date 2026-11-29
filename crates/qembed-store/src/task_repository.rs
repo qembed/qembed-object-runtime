@@ -481,7 +481,7 @@ impl TaskLeaseStore for TaskRepository {
         })?;
         let state = checkpoint.state().clone();
         let updated = sqlx::query(
-            "UPDATE object_tasks SET version=version+1, last_checkpoint_sequence=$1, last_step_index=$2, checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND lease_owner=$8 AND lease_until > now() AND fencing_token=$9 AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$10::uuid) AND EXISTS (SELECT 1 FROM object_invocations oi WHERE oi.tenant_id=$4::uuid AND oi.object_id=$5::uuid AND oi.id=$10::uuid AND oi.lease_owner=$11 AND oi.lease_until > now() AND oi.fencing_token=$12 AND oi.status NOT IN ('Completed','CompletedDegraded','Failed','Cancelled'))"
+            "UPDATE object_tasks SET version=version+1, last_checkpoint_sequence=$1, last_step_index=$2, checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND lease_owner=$8 AND lease_until > now() AND fencing_token=$9 AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$10::uuid)"
         )
         .bind(sequence)
         .bind(step_index)
