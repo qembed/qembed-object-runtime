@@ -69,6 +69,7 @@ impl TaskStepLease {
     #[must_use]
     pub fn new(
         task_claim: &TaskLeaseClaim,
+        task_owner: impl Into<String>,
         invocation_id: InvocationId,
         invocation_owner: impl Into<String>,
         invocation_fencing_token: FencingToken,
@@ -79,7 +80,7 @@ impl TaskStepLease {
             invocation_id,
             invocation_owner: invocation_owner.into(),
             invocation_fencing_token,
-            owner: task_claim.owner().to_owned(),
+            owner: task_owner.into(),
             fencing_token: task_claim.fencing_token(),
             expected_version: task_claim.task().version(),
         }
