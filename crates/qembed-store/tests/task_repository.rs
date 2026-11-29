@@ -414,6 +414,7 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
             .record_checkpoint_owned(
                 &fixture.scope,
                 fixture.object_id,
+                task_id,
                 "worker-a",
                 first.fencing_token(),
                 first.task().version(),
@@ -483,6 +484,7 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
             .record_checkpoint_owned(
                 &fixture.scope,
                 fixture.object_id,
+                task_id,
                 "worker-a",
                 first.fencing_token(),
                 reclaimed.task().version(),
@@ -499,6 +501,7 @@ async fn task_claim_serializes_workers_and_reclaims_from_latest_checkpoint() {
             .record_checkpoint_owned(
                 &fixture.scope,
                 fixture.object_id,
+                task_id,
                 "worker-b",
                 reclaimed.fencing_token(),
                 reclaimed.task().version(),
