@@ -195,7 +195,7 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
             task.record_checkpoint(checkpoint)
                 .map_err(TaskWorkerError::Domain)?;
             scheduled.claim = TaskLeaseClaim::new(
-                object_id,
+                scheduled.object_id(),
                 task,
                 Some(checkpoint.clone()),
                 scheduled.fencing_token(),
