@@ -1,7 +1,7 @@
 # RUST-099 — TaskWorker execution-path and step-commit atomicity tests
 
-**Status:** planned  
-**Milestone:** M4 acceptance evidence follow-up  
+**Status:** planned
+**Milestone:** M4 acceptance evidence follow-up
 **Parent review:** [RUST-098 M4 release-gap review](RUST-098_M4_RELEASE_GAP_REVIEW.md)
 
 ## 1. Purpose
