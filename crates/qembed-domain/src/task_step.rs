@@ -35,11 +35,19 @@ impl TaskStepIdentity {
     }
 
     #[must_use]
-    pub const fn task_id(&self) -> TaskId { self.task_id }
+    pub const fn task_id(&self) -> TaskId {
+        self.task_id
+    }
+
     #[must_use]
-    pub const fn step_index(&self) -> u32 { self.step_index }
+    pub const fn step_index(&self) -> u32 {
+        self.step_index
+    }
+
     #[must_use]
-    pub fn idempotency_key(&self) -> &str { &self.idempotency_key }
+    pub fn idempotency_key(&self) -> &str {
+        &self.idempotency_key
+    }
 }
 
 /// Exact Task lease authority required for a step ledger mutation.
@@ -55,9 +63,22 @@ pub struct TaskStepLease {
 
 impl TaskStepLease {
     #[must_use]
-    pub fn new(object_id: ObjectId, task_id: TaskId, invocation_id: InvocationId,
-        owner: impl Into<String>, fencing_token: u64, expected_version: u64) -> Self {
-        Self { object_id, task_id, invocation_id, owner: owner.into(), fencing_token, expected_version }
+    pub fn new(
+        object_id: ObjectId,
+        task_id: TaskId,
+        invocation_id: InvocationId,
+        owner: impl Into<String>,
+        fencing_token: u64,
+        expected_version: u64,
+    ) -> Self {
+        Self {
+            object_id,
+            task_id,
+            invocation_id,
+            owner: owner.into(),
+            fencing_token,
+            expected_version,
+        }
     }
 }
 
@@ -75,7 +96,10 @@ pub enum TaskStepStart {
     /// Execute/re-execute with this stable key. The handler must honor the key.
     Execute { idempotency_key: String },
     /// The step already committed. Resume must consume this result, not execute.
-    AlreadyCompleted { checkpoint: Checkpoint, result: Value },
+    AlreadyCompleted {
+        checkpoint: Checkpoint,
+        result: Value,
+    },
 }
 
 /// Atomic completion of a step, Task cursor, and immutable checkpoint.
@@ -92,11 +116,17 @@ pub struct TaskStepCompletion {
 pub trait TaskStepStore: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
-    fn begin_step(&self, scope: &Scope, request: TaskStepStartRequest)
-        -> impl Future<Output = Result<TaskStepStart, Self::Error>> + Send;
+    fn begin_step(
+        &self,
+        scope: &Scope,
+        request: TaskStepStartRequest,
+    ) -> impl Future<Output = Result<TaskStepStart, Self::Error>> + Send;
 
-    fn complete_step(&self, scope: &Scope, completion: TaskStepCompletion)
-        -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    fn complete_step(
+        &self,
+        scope: &Scope,
+        completion: TaskStepCompletion,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
 #[cfg(test)]
