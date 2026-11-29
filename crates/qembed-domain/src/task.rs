@@ -77,6 +77,46 @@ impl Task {
         }
     }
 
+    /// Reconstitutes a Task aggregate from a validated persistence projection.
+    ///
+    /// Persistence adapters must obtain these fields from one consistent
+    /// transaction/snapshot. The method rejects duplicate Invocation links and
+    /// an inconsistent checkpoint cursor before exposing the aggregate.
+    pub fn from_persisted(
+        id: TaskId,
+        tenant_id: TenantId,
+        status: TaskStatus,
+        version: u64,
+        invocation_ids: Vec<InvocationId>,
+        last_checkpoint_sequence: u64,
+        last_step_index: Option<u32>,
+    ) -> Result<Self, TaskError> {
+        for (index, invocation_id) in invocation_ids.iter().enumerate() {
+            if invocation_ids[..index].contains(invocation_id) {
+                return Err(TaskError::DuplicatePersistedInvocation);
+            }
+        }
+
+        let cursor_is_valid = match (last_checkpoint_sequence, last_step_index) {
+            (0, None) => true,
+            (sequence, Some(step)) if sequence > 0 => u64::from(step) + 1 == sequence,
+            _ => false,
+        };
+        if !cursor_is_valid {
+            return Err(TaskError::InvalidPersistedCheckpointCursor);
+        }
+
+        Ok(Self {
+            id,
+            tenant_id,
+            status,
+            version,
+            invocation_ids,
+            last_checkpoint_sequence,
+            last_step_index,
+        })
+    }
+
     #[must_use]
     pub const fn id(&self) -> TaskId {
         self.id
@@ -244,6 +284,8 @@ pub enum TaskError {
     InvalidStepIndex { expected: u32, actual: u32 },
     SequenceOverflow,
     VersionOverflow,
+    DuplicatePersistedInvocation,
+    InvalidPersistedCheckpointCursor,
 }
 
 #[cfg(test)]
@@ -386,6 +428,37 @@ mod tests {
         assert_eq!(
             task.attach_invocation(InvocationId::new()),
             Err(TaskError::TerminalTask)
+        );
+    }
+
+    #[test]
+    fn persisted_task_projection_rejects_duplicate_invocations_and_bad_cursor() {
+        let task_id = TaskId::new();
+        let tenant_id = TenantId::new();
+        let invocation_id = InvocationId::new();
+        assert_eq!(
+            Task::from_persisted(
+                task_id,
+                tenant_id,
+                TaskStatus::Running,
+                2,
+                vec![invocation_id, invocation_id],
+                0,
+                None,
+            ),
+            Err(TaskError::DuplicatePersistedInvocation)
+        );
+        assert_eq!(
+            Task::from_persisted(
+                task_id,
+                tenant_id,
+                TaskStatus::Running,
+                2,
+                vec![invocation_id],
+                2,
+                Some(0),
+            ),
+            Err(TaskError::InvalidPersistedCheckpointCursor)
         );
     }
 

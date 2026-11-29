@@ -1,0 +1,448 @@
+//! PostgreSQL repository for long-lived Tasks and immutable Checkpoints.
+
+use std::fmt;
+use std::str::FromStr;
+
+use qembed_domain::ids::{InvocationId, ObjectId, TaskId, TenantId};
+use qembed_domain::scope::Scope;
+use qembed_domain::task::{Checkpoint, Task, TaskError, TaskStatus};
+use serde_json::Value;
+use sqlx::{PgConnection, Row};
+
+use crate::{ContextTransactionError, PgContext};
+
+#[derive(Clone)]
+pub struct TaskRepository {
+    context: PgContext,
+}
+
+impl TaskRepository {
+    #[must_use]
+    pub fn new(context: PgContext) -> Self {
+        Self { context }
+    }
+
+    /// Creates an empty Pending Task under the supplied Object and trusted Scope.
+    pub async fn create_task(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task: &Task,
+    ) -> Result<(), TaskRepositoryError> {
+        validate_scope(scope, task.tenant_id())?;
+        if task.status() != TaskStatus::Pending
+            || task.version() != 0
+            || !task.invocation_ids().is_empty()
+            || task.last_checkpoint_sequence() != 0
+            || task.last_step_index().is_some()
+        {
+            return Err(TaskRepositoryError::InvalidRequestedState(
+                "new Task must be Pending, version zero, and have no children or checkpoints",
+            ));
+        }
+
+        let mut transaction = self.context.begin_principal(scope).await?;
+        sqlx::query(
+            "INSERT INTO object_tasks (id, tenant_id, object_id, status, version, last_checkpoint_sequence, last_step_index) VALUES ($1::uuid, $2::uuid, $3::uuid, 'Pending', 0, 0, NULL)",
+        )
+        .bind(task.id().to_string())
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .execute(transaction.connection())
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Loads the Task and its child Invocation IDs from one tenant transaction.
+    pub async fn load_task(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task_id: TaskId,
+    ) -> Result<Option<Task>, TaskRepositoryError> {
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let task = load_task_in_transaction(
+            transaction.connection(),
+            scope.tenant_id(),
+            object_id,
+            task_id,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(task)
+    }
+
+    /// Applies one valid Task lifecycle transition using optimistic version CAS.
+    ///
+    /// Returns false when the row is missing or its version has changed.
+    pub async fn transition_task(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task_id: TaskId,
+        expected_version: u64,
+        next_status: TaskStatus,
+    ) -> Result<bool, TaskRepositoryError> {
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let current = sqlx::query(
+            "SELECT status, version FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid FOR UPDATE",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .fetch_optional(transaction.connection())
+        .await?;
+        let Some(current) = current else {
+            transaction.rollback().await?;
+            return Ok(false);
+        };
+        let current_status = parse_task_status(&current.try_get::<String, _>("status")?)?;
+        let current_version = u64::try_from(current.try_get::<i64, _>("version")?)
+            .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task version"))?;
+        if current_version != expected_version {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+        if !current_status.can_transition_to(next_status) {
+            transaction.rollback().await?;
+            return Err(TaskRepositoryError::Domain(TaskError::InvalidTransition {
+                from: current_status,
+                to: next_status,
+            }));
+        }
+
+        let result = sqlx::query(
+            "UPDATE object_tasks SET status=$1, version=version+1 WHERE tenant_id=$2::uuid AND object_id=$3::uuid AND id=$4::uuid AND version=$5",
+        )
+        .bind(task_status_name(next_status))
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(to_i64(expected_version, "expected Task version")?)
+        .execute(transaction.connection())
+        .await?;
+        transaction.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Attaches a child Invocation exactly once and advances the Task version.
+    ///
+    /// The composite foreign key enforces that Task and Invocation belong to the
+    /// same tenant and Object. The transaction rolls back the attachment if CAS
+    /// loses a race with another Task mutation.
+    pub async fn attach_invocation(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task_id: TaskId,
+        expected_version: u64,
+        invocation_id: InvocationId,
+    ) -> Result<bool, TaskRepositoryError> {
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let inserted = sqlx::query(
+            "INSERT INTO task_invocations (tenant_id, object_id, task_id, invocation_id) SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid WHERE EXISTS (SELECT 1 FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND status NOT IN ('Completed','Failed','Cancelled')) AND EXISTS (SELECT 1 FROM object_invocations WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$4::uuid)",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(invocation_id.to_string())
+        .execute(transaction.connection())
+        .await
+        .map_err(map_duplicate_invocation)?;
+        if inserted.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+
+        let advanced = sqlx::query(
+            "UPDATE object_tasks SET version=version+1 WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid AND version=$4 AND status NOT IN ('Completed','Failed','Cancelled')",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(to_i64(expected_version, "expected Task version")?)
+        .execute(transaction.connection())
+        .await?;
+        if advanced.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Persists the next Task-wide checkpoint atomically with its cursor/version.
+    ///
+    /// The checkpoint is accepted only for a Running Task, the expected Task
+    /// version, the exact next sequence/step, and an already-attached Invocation.
+    pub async fn record_checkpoint(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        expected_version: u64,
+        checkpoint: &Checkpoint,
+    ) -> Result<bool, TaskRepositoryError> {
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let task_id = checkpoint.task_id();
+        let sequence = to_i64(checkpoint.sequence(), "checkpoint sequence")?;
+        let step_index = i32::try_from(checkpoint.step_index()).map_err(|_| {
+            TaskRepositoryError::InvalidRequestedState(
+                "checkpoint step index exceeds PostgreSQL INTEGER",
+            )
+        })?;
+        let state = checkpoint.state().clone();
+
+        let updated = sqlx::query(
+            "UPDATE object_tasks SET version=version+1, last_checkpoint_sequence=$1, last_step_index=$2, checkpoint=$3 WHERE tenant_id=$4::uuid AND object_id=$5::uuid AND id=$6::uuid AND version=$7 AND status='Running' AND last_checkpoint_sequence=$1-1 AND last_step_index IS NOT DISTINCT FROM CASE WHEN $2=0 THEN NULL ELSE $2-1 END AND EXISTS (SELECT 1 FROM task_invocations ti WHERE ti.tenant_id=$4::uuid AND ti.object_id=$5::uuid AND ti.task_id=$6::uuid AND ti.invocation_id=$8::uuid)",
+        )
+        .bind(sequence)
+        .bind(step_index)
+        .bind(state.clone())
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(to_i64(expected_version, "expected Task version")?)
+        .bind(checkpoint.invocation_id().to_string())
+        .execute(transaction.connection())
+        .await?;
+
+        if updated.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(false);
+        }
+
+        sqlx::query(
+            "INSERT INTO task_checkpoints (tenant_id, object_id, task_id, invocation_id, sequence, step_index, state) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7)",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .bind(checkpoint.invocation_id().to_string())
+        .bind(sequence)
+        .bind(step_index)
+        .bind(state)
+        .execute(transaction.connection())
+        .await?;
+
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Returns immutable checkpoint history in sequence order.
+    pub async fn list_checkpoints(
+        &self,
+        scope: &Scope,
+        object_id: ObjectId,
+        task_id: TaskId,
+    ) -> Result<Vec<Checkpoint>, TaskRepositoryError> {
+        let mut transaction = self.context.begin_principal(scope).await?;
+        let rows = sqlx::query(
+            "SELECT invocation_id::text, sequence, step_index, state FROM task_checkpoints WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid ORDER BY sequence",
+        )
+        .bind(scope.tenant_id().to_string())
+        .bind(object_id.to_string())
+        .bind(task_id.to_string())
+        .fetch_all(transaction.connection())
+        .await?;
+
+        let mut checkpoints = Vec::with_capacity(rows.len());
+        for row in rows {
+            let invocation_id = parse_id::<InvocationId>(
+                &row.try_get::<String, _>("invocation_id")?,
+                "checkpoint invocation_id",
+            )?;
+            let sequence = u64::try_from(row.try_get::<i64, _>("sequence")?)
+                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint sequence"))?;
+            let step_index = u32::try_from(row.try_get::<i32, _>("step_index")?)
+                .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint step_index"))?;
+            let state: Value = row.try_get("state")?;
+            checkpoints.push(Checkpoint::new(
+                task_id,
+                invocation_id,
+                sequence,
+                step_index,
+                state,
+            ));
+        }
+
+        transaction.commit().await?;
+        Ok(checkpoints)
+    }
+}
+
+async fn load_task_in_transaction(
+    connection: &mut PgConnection,
+    tenant_id: TenantId,
+    object_id: ObjectId,
+    task_id: TaskId,
+) -> Result<Option<Task>, TaskRepositoryError> {
+    let row = sqlx::query(
+        "SELECT status, version, last_checkpoint_sequence, last_step_index FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid FOR SHARE",
+    )
+    .bind(tenant_id.to_string())
+    .bind(object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let status = parse_task_status(&row.try_get::<String, _>("status")?)?;
+    let version = u64::try_from(row.try_get::<i64, _>("version")?)
+        .map_err(|_| TaskRepositoryError::InvalidPersistedValue("Task version"))?;
+    let sequence = u64::try_from(row.try_get::<i64, _>("last_checkpoint_sequence")?)
+        .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint sequence"))?;
+    let step = row
+        .try_get::<Option<i32>, _>("last_step_index")?
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| TaskRepositoryError::InvalidPersistedValue("checkpoint step index"))?;
+
+    let invocation_rows = sqlx::query(
+        "SELECT invocation_id::text FROM task_invocations WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid ORDER BY attached_at, invocation_id",
+    )
+    .bind(tenant_id.to_string())
+    .bind(object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut invocation_ids = Vec::with_capacity(invocation_rows.len());
+    for row in invocation_rows {
+        invocation_ids.push(parse_id::<InvocationId>(
+            &row.try_get::<String, _>("invocation_id")?,
+            "Invocation ID",
+        )?);
+    }
+
+    Task::from_persisted(
+        task_id,
+        tenant_id,
+        status,
+        version,
+        invocation_ids,
+        sequence,
+        step,
+    )
+    .map(Some)
+    .map_err(TaskRepositoryError::Domain)
+}
+
+fn validate_scope(scope: &Scope, tenant_id: TenantId) -> Result<(), TaskRepositoryError> {
+    if scope.tenant_id() != tenant_id {
+        return Err(TaskRepositoryError::TenantMismatch);
+    }
+    Ok(())
+}
+
+fn task_status_name(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Pending => "Pending",
+        TaskStatus::Running => "Running",
+        TaskStatus::Waiting => "Waiting",
+        TaskStatus::Completed => "Completed",
+        TaskStatus::Failed => "Failed",
+        TaskStatus::Cancelled => "Cancelled",
+    }
+}
+
+fn parse_task_status(value: &str) -> Result<TaskStatus, TaskRepositoryError> {
+    match value {
+        "Pending" => Ok(TaskStatus::Pending),
+        "Running" => Ok(TaskStatus::Running),
+        "Waiting" => Ok(TaskStatus::Waiting),
+        "Completed" => Ok(TaskStatus::Completed),
+        "Failed" => Ok(TaskStatus::Failed),
+        "Cancelled" => Ok(TaskStatus::Cancelled),
+        _ => Err(TaskRepositoryError::InvalidPersistedValue("Task status")),
+    }
+}
+
+fn parse_id<T: FromStr<Err = uuid::Error>>(
+    value: &str,
+    field: &'static str,
+) -> Result<T, TaskRepositoryError> {
+    value
+        .parse()
+        .map_err(|_| TaskRepositoryError::InvalidPersistedValue(field))
+}
+
+fn to_i64(value: u64, field: &'static str) -> Result<i64, TaskRepositoryError> {
+    i64::try_from(value).map_err(|_| TaskRepositoryError::InvalidRequestedState(field))
+}
+
+fn map_duplicate_invocation(error: sqlx::Error) -> TaskRepositoryError {
+    match &error {
+        sqlx::Error::Database(database) if database.code().as_deref() == Some("23505") => {
+            TaskRepositoryError::DuplicateInvocation
+        }
+        _ => TaskRepositoryError::Database(error),
+    }
+}
+
+#[derive(Debug)]
+pub enum TaskRepositoryError {
+    Context(ContextTransactionError),
+    Database(sqlx::Error),
+    Domain(TaskError),
+    TenantMismatch,
+    DuplicateInvocation,
+    InvalidPersistedValue(&'static str),
+    InvalidRequestedState(&'static str),
+}
+
+impl fmt::Display for TaskRepositoryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Context(error) => {
+                write!(formatter, "Task context initialization failed: {error}")
+            }
+            Self::Database(error) => write!(formatter, "Task persistence failed: {error}"),
+            Self::Domain(error) => write!(
+                formatter,
+                "persisted Task violates domain invariants: {error:?}"
+            ),
+            Self::TenantMismatch => formatter.write_str("Task tenant does not match trusted Scope"),
+            Self::DuplicateInvocation => {
+                formatter.write_str("Invocation is already attached to this Task")
+            }
+            Self::InvalidPersistedValue(field) => {
+                write!(formatter, "persisted Task has invalid {field}")
+            }
+            Self::InvalidRequestedState(reason) => {
+                write!(formatter, "invalid Task write request: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TaskRepositoryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Context(error) => Some(error),
+            Self::Database(error) => Some(error),
+            Self::Domain(_) => None,
+            _ => None,
+        }
+    }
+}
+
+impl From<ContextTransactionError> for TaskRepositoryError {
+    fn from(error: ContextTransactionError) -> Self {
+        Self::Context(error)
+    }
+}
+
+impl From<sqlx::Error> for TaskRepositoryError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<TaskError> for TaskRepositoryError {
+    fn from(error: TaskError) -> Self {
+        Self::Domain(error)
+    }
+}
