@@ -675,13 +675,13 @@ SQLX_OFFLINE=true cargo check --workspace
   - Evidence: Rust PR [#174](https://github.com/qembed/qembed-object-runtime/pull/174), CI run [#46290622680](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680) — success; artifact [m4-acceptance-evidence-postgres-19](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680) содержит log и metadata (PostgreSQL 19.0, pgvector 0.8.7; 2/2 passed). Merged as `4b382506a2c9654a6844b987836be7fa021a1b8b`.
   - Ограничение: restart моделируется закрытием старого worker-side pool и созданием нового pool/repository в том же PostgreSQL instance; это не физический backup/restore БД и не OS-level process-kill test.
 
-- [ ] **RUST-098 (S)** Провести M4 release-gap review.
-  - Цель: проверить, какие гарантии M4 ещё не покрыты acceptance-тестами; отделить обязательные пробелы M4 от эксплуатационных улучшений и отложенных/provider-dependent вопросов.
-  - Проверка: сопоставить RUST-093…097, Task/Checkpoint contracts, T-26, domain/Store/worker PostgreSQL tests и фактические CI evidence. Проверить не только наличие тестов, но и assertions, реальные persistence/concurrency boundaries и запуск в CI.
-  - Результат: evidence-based gap matrix со статусом `covered / partially covered / not covered / not applicable`, severity и ссылками на тесты/CI/artifacts; отдельные списки M4 blockers, operational improvements и deferred items; аргументированный M4 release conclusion.
-  - Ограничения: не восстанавливать требования из недоступной M0 v2.2; не считать physical DB restore, OS-level process kill, production runbooks или exactly-once внешних side effects обязательными без нормативного основания. Review не включает реализацию найденных gaps.
-  - Документ задачи: [RUST-098 M4 release-gap review](docs/RUST-098_M4_RELEASE_GAP_REVIEW.md).
-  - DoD: каждая гарантия M4 сопоставлена с проверяемым evidence либо явно отмечена как gap; T-26 оценён по canonical acceptance criterion и фактическому RUST-097 artifact; release conclusion не шире подтверждённых доказательств.
+- [x] **RUST-098 (S)** Провести M4 release-gap review.
+  - Результат: проверены RUST-093…097, Task/Checkpoint contracts, T-26, domain/Store/worker PostgreSQL tests и реальные CI evidence; составлена gap matrix с разделением acceptance gaps, operational improvements и deferred/provider-dependent вопросов.
+  - Вывод: T-26 подтверждён на PostgreSQL 19 (2/2 acceptance tests passed); полный M4 evidence пока не закрыт. Зафиксированы G-01 — отсутствие прямых тестов `TaskWorker::execute_step`, G-02 — отсутствие failure injection для rollback внутри `complete_step`, G-03 — отсутствие PG15/16 T-26 evidence при canonical compatibility matrix.
+  - Рекомендация: отдельный test-only follow-up для G-01/G-02 и согласование/добавление PG15/16 CI для G-03. Это evidence gaps, а не утверждение о найденном runtime defect.
+  - Ограничения: physical DB restore, OS-level process kill, production runbooks и exactly-once arbitrary external side effects не объявлены M4 blockers; M0 v2.2 не реконструировалась.
+  - Документ: [RUST-098 M4 release-gap review](docs/RUST-098_M4_RELEASE_GAP_REVIEW.md).
+  - Evidence: [review PR #176](https://github.com/qembed/qembed-object-runtime/pull/176); исходные evidence: RUST-094 [CI #46266004308](https://github.com/qembed/qembed-object-runtime/actions/runs/46266004308), RUST-095 [CI #46267610608](https://github.com/qembed/qembed-object-runtime/actions/runs/46267610608), RUST-096 [CI #46289957134](https://github.com/qembed/qembed-object-runtime/actions/runs/46289957134), RUST-097 [CI #46290622680](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680), artifact `m4-acceptance-evidence-postgres-19` (2/2 passed; PostgreSQL 19.0 / pgvector 0.8.7).
 
 ---
 
