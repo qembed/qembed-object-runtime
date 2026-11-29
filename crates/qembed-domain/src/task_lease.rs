@@ -56,10 +56,10 @@ impl TaskLeaseClaim {
 
     /// First step not yet represented by a committed checkpoint.
     #[must_use]
-    pub const fn next_step_index(&self) -> u32 {
+    pub const fn next_step_index(&self) -> Option<u32> {
         match self.task.last_step_index() {
-            Some(step) => step.saturating_add(1),
-            None => 0,
+            Some(step) => step.checked_add(1),
+            None => Some(0),
         }
     }
 }
