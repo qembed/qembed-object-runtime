@@ -16,16 +16,27 @@ pub struct TaskWorkerConfig {
 }
 
 impl TaskWorkerConfig {
-    pub fn new(worker_id: impl Into<String>, lease_seconds: u32) -> Result<Self, TaskWorkerConfigError> {
+    pub fn new(
+        worker_id: impl Into<String>,
+        lease_seconds: u32,
+    ) -> Result<Self, TaskWorkerConfigError> {
         let worker_id = worker_id.into();
-        if worker_id.trim().is_empty() || worker_id.len() > 128 || !(3..=3600).contains(&lease_seconds) {
+        if worker_id.trim().is_empty()
+            || worker_id.len() > 128
+            || !(3..=3600).contains(&lease_seconds)
+        {
             return Err(TaskWorkerConfigError);
         }
-        Ok(Self { worker_id, lease_seconds })
+        Ok(Self {
+            worker_id,
+            lease_seconds,
+        })
     }
 
     #[must_use]
-    pub fn worker_id(&self) -> &str { &self.worker_id }
+    pub fn worker_id(&self) -> &str {
+        &self.worker_id
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +61,9 @@ impl<E: fmt::Display> fmt::Display for TaskWorkerError<E> {
         match self {
             Self::Store(error) => write!(f, "Task worker store failed: {error}"),
             Self::LeaseLost => f.write_str("Task lease is no longer owned by this worker"),
-            Self::Domain(error) => write!(f, "Task checkpoint violates domain contract: {error:?}"),
+            Self::Domain(error) => {
+                write!(f, "Task checkpoint violates domain contract: {error:?}")
+            }
         }
     }
 }
@@ -64,13 +77,24 @@ pub struct ScheduledTask {
 
 impl ScheduledTask {
     #[must_use]
-    pub const fn task(&self) -> &qembed_domain::task::Task { self.claim.task() }
+    pub const fn task(&self) -> &qembed_domain::task::Task {
+        self.claim.task()
+    }
+
     #[must_use]
-    pub const fn checkpoint(&self) -> Option<&Checkpoint> { self.claim.checkpoint() }
+    pub const fn checkpoint(&self) -> Option<&Checkpoint> {
+        self.claim.checkpoint()
+    }
+
     #[must_use]
-    pub const fn next_step_index(&self) -> u32 { self.claim.next_step_index() }
+    pub const fn next_step_index(&self) -> u32 {
+        self.claim.next_step_index()
+    }
+
     #[must_use]
-    pub const fn fencing_token(&self) -> u64 { self.claim.fencing_token() }
+    pub const fn fencing_token(&self) -> u64 {
+        self.claim.fencing_token()
+    }
 }
 
 /// Claims and renews durable Task work. Execution of each child Invocation
@@ -82,7 +106,9 @@ pub struct TaskWorker<S> {
 
 impl<S: TaskLeaseStore> TaskWorker<S> {
     #[must_use]
-    pub const fn new(store: S, config: TaskWorkerConfig) -> Self { Self { store, config } }
+    pub const fn new(store: S, config: TaskWorkerConfig) -> Self {
+        Self { store, config }
+    }
 
     pub async fn claim(
         &self,
@@ -91,7 +117,13 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         task_id: TaskId,
     ) -> Result<Option<ScheduledTask>, TaskWorkerError<S::Error>> {
         self.store
-            .claim_task(scope, object_id, task_id, &self.config.worker_id, self.config.lease_seconds)
+            .claim_task(
+                scope,
+                object_id,
+                task_id,
+                &self.config.worker_id,
+                self.config.lease_seconds,
+            )
             .await
             .map(|claim| claim.map(|claim| ScheduledTask { claim }))
             .map_err(TaskWorkerError::Store)
@@ -104,11 +136,23 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         task_id: TaskId,
         fencing_token: u64,
     ) -> Result<(), TaskWorkerError<S::Error>> {
-        let live = self.store
-            .heartbeat_task(scope, object_id, task_id, &self.config.worker_id, fencing_token, self.config.lease_seconds)
+        let live = self
+            .store
+            .heartbeat_task(
+                scope,
+                object_id,
+                task_id,
+                &self.config.worker_id,
+                fencing_token,
+                self.config.lease_seconds,
+            )
             .await
             .map_err(TaskWorkerError::Store)?;
-        if live { Ok(()) } else { Err(TaskWorkerError::LeaseLost) }
+        if live {
+            Ok(())
+        } else {
+            Err(TaskWorkerError::LeaseLost)
+        }
     }
 
     pub async fn record_checkpoint(
@@ -118,14 +162,27 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         scheduled: &mut ScheduledTask,
         checkpoint: &Checkpoint,
     ) -> Result<bool, TaskWorkerError<S::Error>> {
-        let recorded = self.store.record_checkpoint_owned(
-            scope, object_id, &self.config.worker_id, scheduled.fencing_token(),
-            scheduled.task().version(), checkpoint,
-        ).await.map_err(TaskWorkerError::Store)?;
+        let recorded = self
+            .store
+            .record_checkpoint_owned(
+                scope,
+                object_id,
+                &self.config.worker_id,
+                scheduled.fencing_token(),
+                scheduled.task().version(),
+                checkpoint,
+            )
+            .await
+            .map_err(TaskWorkerError::Store)?;
         if recorded {
             let mut task = scheduled.task().clone();
-            task.record_checkpoint(checkpoint).map_err(TaskWorkerError::Domain)?;
-            scheduled.claim = TaskLeaseClaim::new(task, Some(checkpoint.clone()), scheduled.fencing_token());
+            task.record_checkpoint(checkpoint)
+                .map_err(TaskWorkerError::Domain)?;
+            scheduled.claim = TaskLeaseClaim::new(
+                task,
+                Some(checkpoint.clone()),
+                scheduled.fencing_token(),
+            );
         }
         Ok(recorded)
     }
