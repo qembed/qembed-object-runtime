@@ -9,8 +9,8 @@ use qembed_domain::{
     task::{Checkpoint, TaskError},
     task_lease::{TaskCheckpointWrite, TaskLeaseClaim, TaskLeaseStore},
     task_step::{
-        TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart, TaskStepStartRequest,
-        TaskStepStore,
+        InvocationLeaseProof, TaskStepCompletion, TaskStepIdentity, TaskStepLease, TaskStepStart,
+        TaskStepStartRequest, TaskStepStore,
     },
 };
 use serde_json::Value;
@@ -215,9 +215,7 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         &self,
         scope: &Scope,
         scheduled: &mut ScheduledTask,
-        invocation_id: InvocationId,
-        invocation_owner: &str,
-        invocation_fencing_token: FencingToken,
+        invocation_lease: InvocationLeaseProof,
         input_hash: [u8; 32],
         handler: Handler,
     ) -> Result<TaskStepOutcome, TaskStepWorkerError<<S as TaskLeaseStore>::Error, HandlerError>>
@@ -234,9 +232,9 @@ impl<S: TaskLeaseStore> TaskWorker<S> {
         let lease = TaskStepLease::new(
             &scheduled.claim,
             self.config.worker_id.clone(),
-            invocation_id,
-            invocation_owner,
-            invocation_fencing_token,
+            invocation_lease.invocation_id(),
+            invocation_lease.owner(),
+            invocation_lease.fencing_token(),
         );
         let start = self
             .store
