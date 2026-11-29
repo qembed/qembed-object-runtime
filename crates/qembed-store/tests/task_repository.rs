@@ -1100,3 +1100,187 @@ async fn m4_acceptance_competing_workers_claim_one_task_exclusively() {
     fixture.pool.close().await;
     competing_pool.close().await;
 }
+
+async fn create_worker_task(fixture: &Fixture, task_id: TaskId) {
+    fixture
+        .repository
+        .create_task(
+            &fixture.scope,
+            fixture.object_id,
+            &Task::new(task_id, fixture.tenant_id),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                0,
+                fixture.first_invocation,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .repository
+            .attach_invocation(
+                &fixture.scope,
+                fixture.object_id,
+                task_id,
+                1,
+                fixture.second_invocation,
+            )
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_on_database_failure()
+{
+    let fixture = setup().await;
+    let task_id = TaskId::new();
+    create_worker_task(&fixture, task_id).await;
+    let task_claim = fixture
+        .repository
+        .claim_task(
+            &fixture.scope,
+            fixture.object_id,
+            task_id,
+            "atomicity-worker",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let invocation_claim = fixture
+        .execution_store
+        .claim_invocation(
+            &fixture.scope,
+            fixture.first_invocation,
+            "atomicity-invocation",
+            30,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let lease = TaskStepLease::new(
+        &task_claim,
+        "atomicity-worker",
+        fixture.first_invocation,
+        "atomicity-invocation",
+        invocation_claim.fencing_token(),
+    );
+    let identity = TaskStepIdentity::new(task_id, 0);
+    let input_hash = [0x63_u8; 32];
+    assert!(matches!(
+        fixture
+            .repository
+            .begin_step(
+                &fixture.scope,
+                TaskStepStartRequest {
+                    lease: lease.clone(),
+                    identity: identity.clone(),
+                    input_hash,
+                },
+            )
+            .await
+            .unwrap(),
+        TaskStepStart::Execute { .. }
+    ));
+
+    let before_version: i64 = sqlx::query_scalar(
+        "SELECT version FROM object_tasks WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND id=$3::uuid",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+
+    let trigger_function = format!(
+        "CREATE OR REPLACE FUNCTION public.rust099_reject_checkpoint_insert() RETURNS trigger LANGUAGE plpgsql AS $rust099$ BEGIN IF NEW.tenant_id = '{}'::uuid AND NEW.task_id = '{}'::uuid THEN RAISE EXCEPTION 'RUST-099 injected checkpoint insert failure'; END IF; RETURN NEW; END $rust099$",
+        fixture.tenant_id, task_id,
+    );
+    sqlx::query(&trigger_function)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER rust099_reject_checkpoint_insert BEFORE INSERT ON task_checkpoints FOR EACH ROW EXECUTE FUNCTION public.rust099_reject_checkpoint_insert()",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let checkpoint = Checkpoint::new(
+        task_id,
+        fixture.first_invocation,
+        1,
+        0,
+        serde_json::json!({"atomic": true}),
+    );
+    let error = fixture
+        .repository
+        .complete_step(
+            &fixture.scope,
+            TaskStepCompletion {
+                lease,
+                identity,
+                input_hash,
+                checkpoint,
+                result: serde_json::json!({"result": "must rollback"}),
+            },
+        )
+        .await
+        .expect_err("test trigger must abort complete_step after the cursor UPDATE");
+    assert!(
+        error
+            .to_string()
+            .contains("RUST-099 injected checkpoint insert failure")
+    );
+
+    sqlx::query("DROP TRIGGER rust099_reject_checkpoint_insert ON task_checkpoints")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP FUNCTION public.rust099_reject_checkpoint_insert()")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+
+    // Read through fresh repository transactions after the failed transaction.
+    let persisted = fixture
+        .repository
+        .load_task(&fixture.scope, fixture.object_id, task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.version(), u64::try_from(before_version).unwrap());
+    assert_eq!(persisted.last_checkpoint_sequence(), 0);
+    assert_eq!(persisted.last_step_index(), None);
+    assert!(
+        fixture
+            .repository
+            .list_checkpoints(&fixture.scope, fixture.object_id, task_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let ledger_status: String = sqlx::query_scalar(
+        "SELECT status FROM task_step_executions WHERE tenant_id=$1::uuid AND object_id=$2::uuid AND task_id=$3::uuid AND step_index=0",
+    )
+    .bind(fixture.tenant_id.to_string())
+    .bind(fixture.object_id.to_string())
+    .bind(task_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(ledger_status, "Started");
+    fixture.pool.close().await;
+}

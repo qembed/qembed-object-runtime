@@ -1,6 +1,6 @@
 # RUST-099 — TaskWorker execution-path and step-commit atomicity tests
 
-**Status:** planned
+**Status:** completed
 **Milestone:** M4 acceptance evidence follow-up
 **Parent review:** [RUST-098 M4 release-gap review](RUST-098_M4_RELEASE_GAP_REVIEW.md)
 
@@ -73,6 +73,23 @@ The test must exercise real PostgreSQL transaction semantics and the actual repo
 - [ ] RUST-098 gap report and roadmap are updated with test names, PR/commit, CI run and exact evidence.
 - [ ] G-01 and G-02 are marked closed only after CI evidence is green.
 
-## 7. Expected outcome
+## 7. Evidence and results
 
-A passing RUST-099 provides direct evidence for the runtime orchestration boundary and for atomic rollback of step completion on the current configured PostgreSQL CI version. It does not close G-03 and does not certify the full canonical PostgreSQL matrix.
+**PR:** [#178 — RUST-099 TaskWorker execution and atomic step completion](https://github.com/qembed/qembed-object-runtime/pull/178)
+**Verified CI:** [run #46296741724](https://github.com/qembed/qembed-object-runtime/actions/runs/46296741724)
+**Result:** 468 tests passed, 0 failed, 8 skipped. Rust formatting, workspace checks, Clippy, architecture-boundary check, SQLx metadata/offline checks, security compile-fail tests, and Tool Enablement Gate succeeded. PostgreSQL integration environment: PostgreSQL 19 / pgvector 0.8.7.
+
+G-01 tests:
+- `task_worker_retries_started_handler_with_same_key_across_invocations` — real PostgreSQL-backed `TaskWorker` and `TaskRepository`; a handler interruption leaves Started recoverable, and a second Invocation receives the same stable key/input identity.
+- `task_worker_resume_does_not_reinvoke_a_completed_step` — committed cursor resumes at the next step; step 0 handler is not invoked again.
+- `task_worker_does_not_advance_after_task_lease_loss` and `task_worker_does_not_advance_after_invocation_lease_loss` — independent lease expiry during handler execution prevents completion and preserves the in-memory cursor.
+- `already_completed_step_never_invokes_the_handler` — runtime unit test exercises the defensive AlreadyCompleted branch using a minimal Store stub. It does not replace PostgreSQL coverage; actual persistence/resume and transaction behavior are tested with `TaskRepository` in the API/store integration tests.
+
+G-02 test:
+- `task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_on_database_failure` — a test-only PostgreSQL trigger, scoped to the fixture tenant and Task, raises on Checkpoint INSERT after the cursor UPDATE. Fresh repository transactions confirm unchanged Task version/cursor, no Checkpoint history row, and a Started ledger row. The trigger/function are removed by the test.
+
+**Gap status:** G-01 and G-02 are closed by this evidence. G-03 (PostgreSQL 15/16 compatibility matrix) remains separate and open.
+
+## 8. Expected outcome
+
+RUST-099 provides direct evidence for the runtime orchestration boundary and atomic rollback of step completion on the currently configured PostgreSQL CI version. It does not close G-03 and does not certify the full canonical PostgreSQL matrix.

@@ -683,11 +683,12 @@ SQLX_OFFLINE=true cargo check --workspace
   - Документ: [RUST-098 M4 release-gap review](docs/RUST-098_M4_RELEASE_GAP_REVIEW.md).
   - Evidence: [review PR #176](https://github.com/qembed/qembed-object-runtime/pull/176); исходные evidence: RUST-094 [CI #46266004308](https://github.com/qembed/qembed-object-runtime/actions/runs/46266004308), RUST-095 [CI #46267610608](https://github.com/qembed/qembed-object-runtime/actions/runs/46267610608), RUST-096 [CI #46289957134](https://github.com/qembed/qembed-object-runtime/actions/runs/46289957134), RUST-097 [CI #46290622680](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680), artifact `m4-acceptance-evidence-postgres-19` (2/2 passed; PostgreSQL 19.0 / pgvector 0.8.7).
 
-- [ ] **RUST-099 (M)** Закрыть G-01/G-02 M4 acceptance evidence для TaskWorker.
-  - G-01 runtime orchestration: PostgreSQL-backed tests вызывают настоящий `TaskWorker::execute_step`; проверяют передачу стабильного Task/step idempotency key, повтор с тем же key/input identity, отсутствие handler-вызова для `AlreadyCompleted`, независимую потерю Task lease и Invocation lease, отсутствие completion/cursor advancement при stale proof, а также recoverable Started state при ошибке handler.
-  - G-02 transaction atomicity: deterministic test-only PostgreSQL failure injection внутри `complete_step`; после rollback fresh transaction проверяет неизменность Task cursor/version, Checkpoint history и Started step-ledger row.
+- [x] **RUST-099 (M)** Закрыть G-01/G-02 M4 acceptance evidence для TaskWorker.
+  - G-01 runtime orchestration: реальные PostgreSQL-backed API integration tests вызывают `TaskWorker::execute_step`; покрыты стабильный idempotency key на retry между Invocation, handler error recovery, независимая потеря Task lease и Invocation lease, отсутствие повторного вызова уже завершённого шага при resume. Runtime unit test отдельно проверяет, что defensive `AlreadyCompleted` branch не вызывает handler.
+  - G-02 transaction atomicity: `task_repository_complete_step_rolls_back_cursor_checkpoint_and_ledger_on_database_failure` использует test-only PostgreSQL trigger, scoped to tenant/Task, который отклоняет Checkpoint INSERT после cursor UPDATE; fresh repository transactions подтверждают rollback Task cursor/version, Checkpoint history и step ledger (Started).
+  - Evidence: [PR #178](https://github.com/qembed/qembed-object-runtime/pull/178); [CI #46296741724](https://github.com/qembed/qembed-object-runtime/actions/runs/46296741724) — 468 passed, 0 failed, 8 skipped; PostgreSQL 19 / pgvector 0.8.7; Tool Enablement Gate green.
   - Ограничения: без изменения Task/Checkpoint contract, без production fault switch, без G-03 PostgreSQL 15/16 matrix work; exactly-once arbitrary external effects не обещается.
-  - Charter: [RUST-099 TaskWorker acceptance tests](docs/RUST-099_TASKWORKER_ACCEPTANCE_TESTS.md).
+  - Charter и подробности: [RUST-099 TaskWorker acceptance tests](docs/RUST-099_TASKWORKER_ACCEPTANCE_TESTS.md).
 
 ---
 
