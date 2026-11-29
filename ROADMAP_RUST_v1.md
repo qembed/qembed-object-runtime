@@ -669,9 +669,11 @@ SQLX_OFFLINE=true cargo check --workspace
   - Документация: [Task step idempotency and crash recovery](docs/TASK_STEP_IDEMPOTENCY.md).
   - Evidence: Rust PR [#172](https://github.com/qembed/qembed-object-runtime/pull/172), CI run [#46288882919](https://github.com/qembed/qembed-object-runtime/actions/runs/46288882919) — all four jobs success; merged as `4dc77210adad84d80c4941c6f9441973152e41fc`.
 
-- [ ] **RUST-097 (S)** Добавить M4 acceptance suite.
-  - Тесты: task/checkpoint durability, concurrency и restore cases; соответствующий acceptance test T-26.
-  - DoD: тестовый отчёт прикладывается к M4 release evidence.
+- [x] **RUST-097 (S)** Добавить M4 acceptance suite.
+  - Реализация: отдельные PostgreSQL acceptance cases проверяют T-26 — Task и Checkpoint переживают worker restart через новый pool/repository и восстановление из persisted checkpoint; два независимых pool конкурируют за один Task, ровно один получает lease.
+  - Тесты: focused nextest filter `m4_acceptance` — 2/2 passed; полный workspace/PostgreSQL suite, Tool Enablement Gate, formatting/check/lint и documentation checks — success.
+  - Evidence: Rust PR [#174](https://github.com/qembed/qembed-object-runtime/pull/174), CI run [#46290622680](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680) — success; artifact [m4-acceptance-evidence-postgres-19](https://github.com/qembed/qembed-object-runtime/actions/runs/46290622680) содержит log и metadata (PostgreSQL 19.0, pgvector 0.8.7; 2/2 passed). Merged as `4b382506a2c9654a6844b987836be7fa021a1b8b`.
+  - Ограничение: restart моделируется закрытием старого worker-side pool и созданием нового pool/repository в том же PostgreSQL instance; это не физический backup/restore БД и не OS-level process-kill test.
 
 ---
 
