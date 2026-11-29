@@ -103,6 +103,7 @@ pub trait TaskLeaseStore: Send + Sync {
         &self,
         scope: &Scope,
         object_id: ObjectId,
+        task_id: TaskId,
         owner: &str,
         fencing_token: u64,
         expected_version: u64,
