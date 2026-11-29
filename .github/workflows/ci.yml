@@ -127,6 +127,17 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Upload M4 acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m4-acceptance-evidence-postgres-${{ matrix.postgres }}
+          path: |
+            target/test-evidence/m4-task-acceptance.log
+            target/test-evidence/m4-task-acceptance-metadata.txt
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Upload resolved Cargo.lock for dependency review
         if: matrix.postgres == '19'
         uses: actions/upload-artifact@v4
