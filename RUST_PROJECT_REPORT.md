@@ -91,6 +91,7 @@ Mocks do not replace PostgreSQL evidence for database guarantees. Every complete
 ### Documentation consistency check
 
 The repository README currently agrees with the recorded Rust 1.100.0 and PostgreSQL 19 / pgvector 0.8.7 CI baseline. The previously recorded README version mismatch is no longer present in the current tree.
+
 ## 6. Documentation policy
 
 This report is the primary project-status and work-history document.
