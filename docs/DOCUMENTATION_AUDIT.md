@@ -117,3 +117,7 @@ The repository tree and document contents were reviewed for classification. A fi
 - The former RUST-044 review candidate is retained. Its repeated invocation-status bullet and stale remaining-increments text were reconciled against the current Owner API handlers and PostgreSQL tests; the current implementation status is recorded in RUST-044_OWNER_API_IMPLEMENTATION.md.
 
 **Outcome:** no Markdown file is safe to delete or move based on this scan. The only confirmed cleanup was removal of duplicated status text and correction of outdated implementation-status wording.
+## Tracked-file cleanup pass (2026-11-30)
+
+- Removed `crates/qembed-store/src/bin/qembed-control-plane-migrate.rs`: the package manifest explicitly binds the sole `qembed-control-plane-migrate` binary target to `src/bin/control_plane_migrate.rs`, and the README's documented command uses `CONTROL_PLANE_MIGRATION_DATABASE_URL`. The removed file was an unreferenced alternate `main` using `CONTROL_PLANE_DATABASE_URL`, which is the restricted application login, not the migration credential. The configured migration entry point is retained.
+- No Markdown, migration, test, fixture, or normative architecture file was removed. The earlier finding that no Markdown file was safe to delete remains unchanged.
